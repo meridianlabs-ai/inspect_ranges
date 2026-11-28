@@ -153,6 +153,86 @@ def test_spec_pull_resolves_first_match_and_shadows(tmp_path: Path) -> None:
     assert pulled is not None and pulled.built_at == "2099-02-02T00:00:00Z"
 
 
+def test_pull_lands_bundles_clean_of_host_bytecode(tmp_path: Path) -> None:
+    """A publisher whose recipe code was ever imported carries `__pycache__` beside the bundle. The published tar must hold exactly what the recipe digest covers, so the consumer lands a clean tree whose recomputed digest matches the manifest's."""
+    fixture = Fixture(tmp_path)
+    bundle = fixture.range_dir / "recipes" / "acme.web"
+    assert bundle.is_dir()
+    pycache = bundle / "__pycache__"
+    pycache.mkdir()
+    (pycache / "helper.cpython-312.pyc").write_bytes(b"\x00host-mtimes")
+    spec = _spec_for_fixture(fixture, tmp_path)
+    location = parse_location(str(tmp_path / "mirror"))
+    push_range(
+        fixture.manifest,
+        location,
+        image_cache=fixture.image_cache,
+        build_cache=fixture.build_cache,
+        range_dir=fixture.range_dir,
+    )
+    images, builds, recipes = fresh_dirs(tmp_path)
+    pull_range(
+        spec,  # type: ignore[arg-type]
+        [location],
+        image_cache=images,
+        build_cache=builds,
+        recipe_cache=recipes,
+    )
+    landed = recipes / "acme.web"
+    assert landed.is_dir()
+    assert not list(landed.rglob("__pycache__"))
+
+
+def test_pull_refuses_bundles_shipping_bytecode(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A tar member under `__pycache__` is bytes the recipe digest cannot verify, and Python can execute a cached .pyc in place of its digest-verified source: the pull refuses before anything lands."""
+    import io
+    import tarfile
+
+    import inspect_ranges._dist.encode as encode_module
+
+    fixture = Fixture(tmp_path)
+    spec = _spec_for_fixture(fixture, tmp_path)
+    location = parse_location(str(tmp_path / "mirror"))
+    clean_tar = encode_module.recipe_bundle_tar
+
+    def hostile_tar(recipe: object) -> bytes:
+        source = io.BytesIO(clean_tar(recipe))  # type: ignore[arg-type]
+        out = io.BytesIO()
+        with (
+            tarfile.open(fileobj=source) as src,
+            tarfile.open(fileobj=out, mode="w", format=tarfile.USTAR_FORMAT) as dst,
+        ):
+            for member in src.getmembers():
+                dst.addfile(member, src.extractfile(member))
+            evil = tarfile.TarInfo("__pycache__/evil.cpython-312.pyc")
+            payload = b"\x00evil"
+            evil.size = len(payload)
+            dst.addfile(evil, io.BytesIO(payload))
+        return out.getvalue()
+
+    monkeypatch.setattr(encode_module, "recipe_bundle_tar", hostile_tar)
+    push_range(
+        fixture.manifest,
+        location,
+        image_cache=fixture.image_cache,
+        build_cache=fixture.build_cache,
+        range_dir=fixture.range_dir,
+    )
+    images, builds, recipes = fresh_dirs(tmp_path)
+    with pytest.raises(DistError, match="recipe-bundle-invalid") as excinfo:
+        pull_range(
+            spec,  # type: ignore[arg-type]
+            [location],
+            image_cache=images,
+            build_cache=builds,
+            recipe_cache=recipes,
+        )
+    assert "__pycache__" in str(excinfo.value)
+    assert not (recipes / "acme.web").exists()
+
+
 def test_spec_mismatch_refuses_with_nearest(tmp_path: Path) -> None:
     fixture = Fixture(tmp_path)
     _spec_for_fixture(fixture, tmp_path)
@@ -176,8 +256,15 @@ def test_spec_mismatch_refuses_with_nearest(tmp_path: Path) -> None:
             build_cache=builds,
             recipe_cache=recipes,
         )
-    assert "nearest" in str(excinfo.value)
-    assert fixture.manifest.spec_sha256[:12] in str(excinfo.value)
+    message = str(excinfo.value)
+    assert "nearest" in message
+    assert fixture.manifest.spec_sha256[:12] in message
+    # version skew is diagnosable from the refusal alone: the consumer's
+    # engine beside the nearest build's recorded producer
+    from inspect_ranges import __version__
+
+    assert f"as normalized by inspect-ranges {__version__}" in message
+    assert "by inspect-ranges 9.9.9-dist" in message
     from inspect_ranges._build.manifest import load_manifest
 
     assert load_manifest(builds, "distfix") is None

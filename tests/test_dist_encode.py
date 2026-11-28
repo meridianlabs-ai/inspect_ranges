@@ -77,6 +77,7 @@ class Fixture:
             schema_version="0.3",
             spec_sha256="77ab",
             built_at=now_iso(),
+            engine_version="9.9.9-dist",
             base_images=(
                 BaseImageRecord(
                     guest="attacker",

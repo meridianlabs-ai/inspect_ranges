@@ -11,6 +11,7 @@ from pathlib import Path
 
 from pydantic import BaseModel, ConfigDict
 
+from .. import __version__
 from .._build.manifest import BuildManifest, load_manifest
 from .._compiler.plan import image_file_name, resolve_image_reference, spec_sha256
 from ..types import (
@@ -22,6 +23,7 @@ from ..types import (
 )
 from .encode import (
     ANN_BUILT_AT,
+    ANN_ENGINE_VERSION,
     ANN_NAME,
     ANN_SPEC_SHA256,
     encode_image_chain,
@@ -118,9 +120,11 @@ def _nearest_hint(store: ContentStore, location: Location, name: str) -> str | N
         return None
     built = annotations.get(ANN_BUILT_AT, "unknown time")
     spec = annotations.get(ANN_SPEC_SHA256, "unknown")
+    engine = annotations.get(ANN_ENGINE_VERSION)
+    by_engine = f" by inspect-ranges {engine}" if engine else ""
     return (
         f"{location.describe()} holds {name}@{latest.digest[:19]}... "
-        f"(built {built} from spec {spec[:12]}...)"
+        f"(built {built} from spec {spec[:12]}...{by_engine})"
     )
 
 
@@ -179,11 +183,19 @@ def pull_range(
         )
     searched = ", ".join(location.describe() for location in locations)
     detail = ("; nearest: " + "; ".join(nearest)) if nearest else ""
+    engine = (
+        "an unversioned source install"
+        if __version__ == "unknown"
+        else f"inspect-ranges {__version__}"
+    )
     raise DistError(
         "no-build-for-spec",
-        f"no build of {name!r} matching this range.yaml (spec {want[:12]}...) "
-        f"in [{searched}]{detail}; run 'inspect-ranges build' for the edited "
-        f"spec, or check out the spec revision matching a published build",
+        f"no build of {name!r} matching this range.yaml (spec {want[:12]}... "
+        f"as normalized by {engine}) in [{searched}]"
+        f"{detail}; run 'inspect-ranges build' for the edited spec, or check "
+        f"out the spec revision matching a published build (if the nearest "
+        f"build names this spec but a different engine, the hash moved across "
+        f"engine versions: match the publisher's version)",
     )
 
 

@@ -1,5 +1,6 @@
 """Build-manifest keys, projection semantics, and cache round-trips, all pure (no guest, no boot)."""
 
+import json
 from pathlib import Path
 
 import pytest
@@ -235,6 +236,10 @@ def test_manifest_round_trip_and_spec_match(tmp_path: Path) -> None:
     assert manifest_matches_spec(loaded, "77ab")
     assert not manifest_matches_spec(loaded, "deadbeef")
     assert loaded.guest("web") is not None and loaded.guest("ghost") is None
+    # a manifest written before the engine_version record still validates
+    legacy = json.loads(path.read_text())
+    legacy.pop("engine_version")
+    assert BuildManifest.model_validate(legacy).engine_version == ""
 
 
 def test_load_manifest_absent_or_corrupt_is_none(tmp_path: Path) -> None:
