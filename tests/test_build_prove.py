@@ -31,6 +31,7 @@ def _manifest(
         schema_version="0.1",
         spec_sha256=spec_sha,
         built_at="2026-11-01T00:00:00+00:00",
+        engine_version="9.9.9-test",
         checks_sha256=checks_sha,
         guests=(),
         verification=VerificationRecord(
@@ -273,8 +274,20 @@ def test_run_prove_gates_on_the_recorded_manifest(
         digest="d" * 64,
     )
     monkeypatch.setattr(prove_module, "run_proof_boot", seam_must_not_run)
-    with pytest.raises(ConformanceError, match="checks_sha256 mismatch"):
+    with pytest.raises(ConformanceError, match="checks_sha256 mismatch") as mismatch:
         run_prove(range_dir, state_dir=state)
+    # the refusal is diagnosable from the message alone: both digests and
+    # both engine versions (the recorder's and this one)
+    from inspect_ranges import __version__
+
+    message = str(mismatch.value)
+    assert "c" * 64 in message and "d" * 64 in message
+    running = (
+        "an unversioned source install"
+        if __version__ == "unknown"
+        else f"inspect-ranges {__version__}"
+    )
+    assert "9.9.9-test" in message and running in message
 
     (tmp_path / "bare").mkdir()
     with pytest.raises(ConformanceError, match="declares no conformance proofs"):

@@ -23,6 +23,7 @@ from typing import Any, Protocol
 
 from pydantic import BaseModel, ConfigDict, ValidationError
 
+from .. import __version__
 from .._channel.channel import MessageChannel, request_id
 from .._channel.protocol import Budget, ExecRequest
 from .._channel.vsock import HybridEndpoint, VsockTransport
@@ -1496,6 +1497,9 @@ def build_range(
                     spec=spec.model_dump(mode="json", by_alias=True),
                     project=project,
                     built_at=verified_at,
+                    # the package's ImportError fallback sentinel is not
+                    # provenance; record empty, the predates-the-record shape
+                    engine_version="" if __version__ == "unknown" else __version__,
                     checks_sha256=current_checks_sha,
                     base_images=_base_images(spec, image_cache),
                     guests=tuple(guest_records),

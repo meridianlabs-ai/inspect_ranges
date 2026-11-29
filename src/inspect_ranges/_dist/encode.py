@@ -23,6 +23,7 @@ __all__ = [
     "ANN_BACKING_DIGEST",
     "ANN_BACKING_FILE",
     "ANN_BUILT_AT",
+    "ANN_ENGINE_VERSION",
     "ANN_GUEST",
     "ANN_KIND",
     "ANN_NAME",
@@ -81,6 +82,8 @@ ANN_RECIPE_DIGEST = "org.inspect-ranges.recipe.digest"
 ANN_RANGE = "org.inspect-ranges.range"
 ANN_SPEC_SHA256 = "org.inspect-ranges.spec-sha256"
 ANN_BUILT_AT = "org.inspect-ranges.built-at"
+ANN_ENGINE_VERSION = "org.inspect-ranges.engine-version"
+"""The manifest's recorded producing engine, mirrored onto the root index so resolution diagnostics (the nearest-build hint) can name it without fetching the manifest blob; absent when the build predates the record."""
 
 
 _CACHE_NAME = re.compile(r"\A[A-Za-z0-9][A-Za-z0-9_.-]*\Z")
@@ -153,7 +156,14 @@ def _sidecar_descriptor(store: ContentStore, path: Path) -> Descriptor:
 def recipe_bundle_tar(recipe: ResolvedRecipe) -> bytes:
     """A recipe bundle as a deterministic uncompressed USTAR: sorted members, zeroed times and ownership, modes normalized to the exec bit (the daemon bundle's discipline), so identical bundle content always yields identical bytes."""
     buffer = io.BytesIO()
-    files = sorted(path for path in recipe.bundle_dir.rglob("*") if not path.is_dir())
+    # the recipe digest skips __pycache__; the tar carries exactly what the
+    # digest covers, so a build host's bytecode cache never ships
+    files = sorted(
+        path
+        for path in recipe.bundle_dir.rglob("*")
+        if not path.is_dir()
+        and "__pycache__" not in path.relative_to(recipe.bundle_dir).parts
+    )
     with tarfile.open(fileobj=buffer, mode="w", format=tarfile.USTAR_FORMAT) as tar:
         for path in files:
             if not path.is_file() or path.is_symlink():
@@ -406,7 +416,7 @@ def push_build(
         if recipe.digest != digest:
             raise DistError(
                 "recipe-closure-broken",
-                f"recipe {name!r} resolves at digest {recipe.digest[:12]} but the manifest recorded {digest[:12]}; the bundle changed since the build",
+                f"recipe {name!r} resolves at digest {recipe.digest[:12]} but the manifest recorded {digest[:12]}; the bundle changed since the build — or the recorded digest covered __pycache__ an older engine hashed, in which case rebuild to re-record it",
             )
         tar_bytes = recipe_bundle_tar(recipe)
         tar_digest = store.put_blob_bytes(tar_bytes)
@@ -448,6 +458,20 @@ def push_build(
             f"{manifest_file} changed since it was loaded (a concurrent rebuild?); re-run the push",
         )
     manifest_digest = store.put_blob_bytes(manifest_bytes)
+    # one provenance mapping for the manifest artifact and the root index, so
+    # the index copy _nearest_hint reads can never drift from the artifact's;
+    # the engine annotation is absent, not empty, when the manifest predates
+    # the engine_version record
+    provenance = {
+        ANN_RANGE: manifest.range_name,
+        ANN_SPEC_SHA256: manifest.spec_sha256,
+        ANN_BUILT_AT: manifest.built_at,
+        **(
+            {ANN_ENGINE_VERSION: manifest.engine_version}
+            if manifest.engine_version
+            else {}
+        ),
+    }
     add(
         store.put_manifest(
             OciManifest(
@@ -460,22 +484,13 @@ def push_build(
                         size=len(manifest_bytes),
                     )
                 ],
-                annotations={
-                    ANN_KIND: "build-manifest",
-                    ANN_RANGE: manifest.range_name,
-                    ANN_SPEC_SHA256: manifest.spec_sha256,
-                    ANN_BUILT_AT: manifest.built_at,
-                },
+                annotations={ANN_KIND: "build-manifest", **provenance},
             )
         )
     )
 
     index = OciIndex(
         manifests=members,
-        annotations={
-            ANN_RANGE: manifest.range_name,
-            ANN_SPEC_SHA256: manifest.spec_sha256,
-            ANN_BUILT_AT: manifest.built_at,
-        },
+        annotations=provenance,
     )
     return store.put_index(ref or manifest.range_name, index)

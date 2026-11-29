@@ -141,6 +141,11 @@ def load_prove_module(path: Path, label: str, *, content_keyed: bool = False) ->
     parent = str(path.parent)
     before = set(sys.modules)
     sys.path.insert(0, parent)
+    # helper imports resolve through the normal import system, which would
+    # write __pycache__ into the user's conformance tree: litter in every
+    # later checkout or export of the range directory
+    dont_write_before = sys.dont_write_bytecode
+    sys.dont_write_bytecode = True
     try:
         try:
             # the exact bytes the cache key (and the build digest) saw run,
@@ -152,6 +157,7 @@ def load_prove_module(path: Path, label: str, *, content_keyed: bool = False) ->
                 f"{path.name} failed to import: {type(error).__name__}: {error}"
             ) from error
     finally:
+        sys.dont_write_bytecode = dont_write_before
         sys.path.remove(parent)
         root = path.parent.resolve()
         for name in set(sys.modules) - before:
