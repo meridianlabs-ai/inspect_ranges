@@ -72,12 +72,18 @@ Bare `pull` reads the directory's `range.yaml`, computes its normalized-form has
 ``` {.bash .fragment}
 $ inspect-ranges pull
 Error: [no-build-for-spec] no build of 'vulhub-zabbix' matching
-this range.yaml (spec 3c91e4...) in [registry.example.net/ranges];
+this range.yaml (spec 3c91e4... as normalized by inspect-ranges
+0.2.30) in [registry.example.net/ranges];
 nearest: registry.example.net/ranges holds
 vulhub-zabbix@sha256:ab12e0... (built 2026-10-17T... from spec
-77ab41...); run 'inspect-ranges build' for the edited spec, or
-check out the spec revision matching a published build
+77ab41... by inspect-ranges 0.2.29); run 'inspect-ranges build'
+for the edited spec, or check out the spec revision matching a
+published build (if the nearest build names this spec but a
+different engine, the hash moved across engine versions: match
+the publisher's version)
 ```
+
+The build manifest records the engine version that produced it, and the refusal names both that and the resolving engine. The spec hash is designed to be stable across engine releases (shipped defaults are frozen contracts), so matching versions is never required. The provenance exists so that the rare contract break reads as version skew instead of a mystery.
 
 The `name@sha256:` form pulls an exact published root with no spec in hand: `inspect-ranges pull vulhub-zabbix@sha256:ab12e0...`. Either way, what a reference resolved to is untrusted until the landed manifest's recorded identity matches what was asked for: registry tags are mutable, and a re-pointed reference refuses before anything consumable lands.
 

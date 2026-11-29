@@ -219,6 +219,23 @@ def test_load_prove_module_content_keyed_reimports(tmp_path: Path) -> None:
     assert cast(Any, second).value == 2 and first is not second
 
 
+def test_load_prove_module_writes_no_bytecode(tmp_path: Path) -> None:
+    """Helper imports resolve through the normal import system, which would write `__pycache__` into the user's conformance tree — mtime-bearing litter a distributed checkout then carries to every engine that hashes it."""
+    import sys
+
+    from inspect_ranges._challenges.prove import load_prove_module
+
+    sys.modules.pop("_quiet_helper", None)
+    (tmp_path / "_quiet_helper.py").write_text("flavor = 'quiet'\n")
+    script = tmp_path / "p.py"
+    script.write_text("import _quiet_helper\nvalue = _quiet_helper.flavor\n")
+    before = sys.dont_write_bytecode
+    module = load_prove_module(script, "script")
+    assert cast(Any, module).value == "quiet"
+    assert not list(tmp_path.rglob("__pycache__"))
+    assert sys.dont_write_bytecode is before
+
+
 def test_sibling_imports_scope_to_their_script(tmp_path: Path) -> None:
     """Two challenges' same-named helpers must never read each other's: modules a script imports from inside its own challenge directory (an `_helpers.py` sibling, an `assets/` namespace package) are evicted from sys.modules after its import."""
     import sys

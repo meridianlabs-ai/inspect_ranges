@@ -631,6 +631,12 @@ def _land_recipe(
         for stale in recipe_cache.glob(f".{glob_module.escape(name)}.pulling-*"):
             _rmtree(stale)
         if target.is_dir():
+            # the interpreter repopulates __pycache__ in the cached tree
+            # whenever bundle code runs; the digest skips it, so verification
+            # must not leave unverified bytecode behind to shadow the
+            # verified source — prune, then verify what remains
+            for pycache in target.rglob("__pycache__"):
+                _rmtree(pycache)
             try:
                 existing = recipe_digest(target)
             except Exception as error:
@@ -643,7 +649,7 @@ def _land_recipe(
                 return name
             raise DistError(
                 "cache-name-conflict",
-                f"recipe cache already holds {name!r} at digest {existing[:12]}, not {declared[:12]}; remove it to pull this bundle",
+                f"recipe cache already holds {name!r} at digest {existing[:12]}, not {declared[:12]}; remove it to pull this bundle (a mismatch that recurs on the re-pull means the published bundle carries bytecode the digest no longer covers: the publisher rebuilds and republishes)",
             )
         staging = Path(tempfile.mkdtemp(dir=recipe_cache, prefix=f".{name}.pulling-"))
         try:
@@ -659,6 +665,15 @@ def _land_recipe(
                         raise DistError(
                             "recipe-bundle-invalid",
                             f"bundle member {member.name!r} is not a safe regular file",
+                        )
+                    # the recipe digest skips __pycache__, so a bytecode
+                    # member would land digest-unverified — and Python can
+                    # prefer a cached .pyc over its digest-verified source;
+                    # refuse rather than land bytes the check cannot cover
+                    if "__pycache__" in member.name.split("/"):
+                        raise DistError(
+                            "recipe-bundle-invalid",
+                            f"bundle member {member.name!r} is interpreter bytecode, which the recipe digest does not cover; republish the bundle without __pycache__",
                         )
                 tar.extractall(tree, filter="data")
             extracted = recipe_digest(tree)

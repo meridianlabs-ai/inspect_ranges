@@ -164,6 +164,18 @@ def test_digest_changes_on_content_and_mode(tmp_path: Path) -> None:
     assert recipe_digest(bundle) != with_file
 
 
+def test_digest_ignores_interpreter_bytecode(tmp_path: Path) -> None:
+    """A cached .pyc embeds its source's mtime, so a bundle whose code was ever imported on the digesting host would digest to something no clean checkout reproduces. A .pyc outside `__pycache__` is deliberate payload and participates."""
+    bundle = write_recipe(tmp_path, body="#!/bin/sh\necho hi\n")
+    base = recipe_digest(bundle)
+    pycache = bundle / "__pycache__"
+    pycache.mkdir()
+    (pycache / "helper.cpython-312.pyc").write_bytes(b"\x00host-mtimes")
+    assert recipe_digest(bundle) == base
+    (bundle / "payload.pyc").write_bytes(b"\x00deliberate")
+    assert recipe_digest(bundle) != base
+
+
 def test_digest_refuses_symlinks(tmp_path: Path) -> None:
     bundle = write_recipe(tmp_path)
     (bundle / "link").symlink_to(bundle / "run.sh")

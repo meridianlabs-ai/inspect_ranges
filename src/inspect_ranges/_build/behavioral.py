@@ -321,8 +321,17 @@ def _tree_digest(range_dir: Path, root: Path) -> str:
         # (windows-ad-v1 slice 5): an edited export command must re-run the trio
         hasher.update(b"collectors.yaml\0" + collectors_file.read_bytes() + b"\0")
     for path in sorted(p for p in root.rglob("*") if p.is_file()):
+        relative = path.relative_to(root)
+        # interpreter byproducts are not proof inputs: a cached .pyc embeds
+        # its source's mtime, so hashing one bakes the digesting host's
+        # bytecode cache into checks_sha256 and a clean checkout of the same
+        # tree can never reproduce it (a clean tree hashes identically either
+        # way, so no recorded digest moves); only __pycache__ is skipped — a
+        # .pyc deliberately shipped as a proof asset stays a proof input
+        if "__pycache__" in relative.parts:
+            continue
         exec_bit = b"x" if path.stat().st_mode & 0o111 else b"-"
-        hasher.update(path.relative_to(root).as_posix().encode() + b"\0" + exec_bit)
+        hasher.update(relative.as_posix().encode() + b"\0" + exec_bit)
         hasher.update(b"\0" + path.read_bytes() + b"\0")
     return hasher.hexdigest()
 
