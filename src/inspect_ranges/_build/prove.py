@@ -7,6 +7,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any
 
+from .. import __version__
 from .._compiler.plan import plan_totals, spec_sha256
 from .._provider.naming import CidAllocator
 from .._runtime.images import default_image_cache
@@ -190,9 +191,22 @@ def _refuse_unprovable(
             f"{failing[0].challenge!r} check {failing[0].check!r}: "
             f"{failing[0].detail}); fix the range and rebuild before proving"
         )
-    if manifest.checks_sha256 != checks_digest(range_dir):
+    current = checks_digest(range_dir)
+    if manifest.checks_sha256 != current:
+        built_by = (
+            f"inspect-ranges {manifest.engine_version}"
+            if manifest.engine_version
+            else "an engine predating the record"
+        )
+        running = (
+            "an unversioned source install"
+            if __version__ == "unknown"
+            else f"inspect-ranges {__version__}"
+        )
         raise ConformanceError(
             "the conformance tree is not the one the recorded build proved "
-            "(checks_sha256 mismatch; an empty recorded digest means the "
-            "build predates the tree); rebuild to re-prove"
+            f"(checks_sha256 mismatch: the manifest records "
+            f"{manifest.checks_sha256 or 'no digest — the build predates the tree'}, "
+            f"this tree digests to {current}; the build ran {built_by}, "
+            f"this engine is {running}); rebuild to re-prove"
         )

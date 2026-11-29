@@ -195,6 +195,9 @@ class BuildManifest(BaseModel):
     """Reproducibility seeds (topology randomization); empty until the generation layer draws any. Never proof material."""
 
     built_at: str
+    engine_version: str = ""
+    """The inspect-ranges version that produced this build — provenance for diagnosing version skew (the consumer's engine recomputes the spec hash and checks digest, so a divergence across releases is otherwise invisible), never an enforcement gate: identity is designed to be version-stable and nothing refuses on a version difference alone. Empty on manifests written before the field existed."""
+
     checks_sha256: str = ""
     """Content digest over the range's conformance-proof inputs (`challenges.yaml`, `collectors.yaml` when present, plus everything under `conformance/`; paths hash root-relative, so the digest survived the rename from `checks/`), or empty when the range declares none. Proof inputs are proof tools, not guest content, so they participate in the build's cached-path decision through this digest rather than in any guest build key (slice 6 review); the field name predates the rename and stays for manifest compatibility."""
 

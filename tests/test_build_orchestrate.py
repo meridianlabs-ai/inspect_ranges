@@ -1076,6 +1076,11 @@ def test_first_build_captures_and_writes_the_manifest(
     web = manifest.guest("web")
     assert web is not None and web.recipes[0].name == "acme.web"
     assert (cache / web.realized_file).is_file()
+    from inspect_ranges import __version__
+
+    # an unversioned source install deliberately records no provenance
+    expected = "" if __version__ == "unknown" else __version__
+    assert manifest.engine_version == expected
 
 
 def test_noop_rebuild_is_the_cached_fast_path(tmp_path: Path, cache: Path) -> None:

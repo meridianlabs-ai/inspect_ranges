@@ -2,6 +2,12 @@
 
 - `inspect-ranges doctor` reports the per-writer evidence cap for the sink it resolves. The Evidence knobs row read the cap without a location, so with an `s3://` sink override or log dir and `INSPECT_RANGES_EVIDENCE_MAX_MB` unset it showed the 8192 MB filesystem default while the runtime applies the 131072 MB object-store default. The row now reads the cap for the same location the runtime roots evidence under. Its ok/fail verdict is unchanged.
 
+## 0.2.30 (28 November 2026)
+
+- The conformance and recipe digests skip `__pycache__`, and loading a prove script no longer writes bytecode into the range directory. A cached `.pyc` embeds its source's mtime, so a host whose proof scripts or recipe code had ever been imported recorded a digest no clean checkout could reproduce: `inspect-ranges prove` refused a freshly extracted copy of a proven range with a bare `checks_sha256 mismatch` (the prove refusal now names both digests), and a re-resolved recipe bundle would refuse `recipe-closure-broken`. Only `__pycache__` is excluded — a `.pyc` shipped deliberately as a proof asset or recipe payload still participates — and a clean tree digests identically either way, so no correctly recorded digest moves. The published bundle tar now carries exactly what the digest covers, and extraction refuses a tar shipping `__pycache__` members: bytes the digest cannot verify never land in the recipe cache, where the interpreter could execute a cached `.pyc` in place of its verified source. A previously published bundle that already carries bytecode refuses by the named member; its recorded digest covered that bytecode, so the publisher rebuilds (re-recording the digest bytecode-free) and republishes.
+
+- The build manifest records the engine version that produced it (`engine_version`, mirrored as an annotation on the published root index), and the skew-shaped refusals name it: `no-build-for-spec` prints the resolving engine beside each nearest build's recorded producer, and prove's conformance-tree refusal prints both engine versions beside both digests. Provenance, never enforcement: the spec hash is designed to be stable across releases (shipped defaults are frozen contracts) and nothing refuses on a version difference alone — the record exists so the rare contract break reads as version skew instead of a mystery. Older manifests validate unchanged (the field defaults empty; the annotation is simply absent).
+
 ## 0.2.29 (22 November 2026)
 
 - Update examples to include `pcap: {}` evidence entry.

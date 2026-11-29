@@ -158,6 +158,12 @@ def recipe_digest(bundle_dir: Path) -> str:
     issues: list[Issue] = []
     for path in sorted(bundle_dir.rglob("*")):
         relative = path.relative_to(bundle_dir).as_posix()
+        # interpreter byproducts are not bundle content: a cached .pyc embeds
+        # its source's mtime, so a bundle whose code was ever imported on
+        # this host would digest to something no clean checkout reproduces
+        # (a .pyc outside __pycache__ is deliberate payload and participates)
+        if "__pycache__" in path.relative_to(bundle_dir).parts:
+            continue
         if path.is_symlink() or not (path.is_file() or path.is_dir()):
             issues.append(
                 Issue(

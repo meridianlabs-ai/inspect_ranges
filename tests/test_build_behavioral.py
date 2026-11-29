@@ -268,6 +268,25 @@ def test_digest_covers_prove_scripts(tmp_path: pathlib.Path) -> None:
     assert checks_digest(tmp_path) != before
 
 
+def test_digest_ignores_interpreter_bytecode(tmp_path: pathlib.Path) -> None:
+    """A cached .pyc embeds its source's mtime, so hashing one bakes the digesting host's bytecode cache into `checks_sha256` and a clean checkout of the identical tree can never reproduce the recorded digest. Only `__pycache__` is excluded: a .pyc deliberately shipped as a proof asset is a proof input and must keep moving the digest."""
+    from inspect_ranges._build.behavioral import checks_digest
+
+    (tmp_path / "challenges.yaml").write_text("challenges: []\n")
+    demo = tmp_path / "conformance" / "demo"
+    demo.mkdir(parents=True)
+    (demo / "prove_flow.py").write_text("async def prove(ctx): ...\n")
+    clean = checks_digest(tmp_path)
+    pycache = demo / "__pycache__"
+    pycache.mkdir()
+    (pycache / "prove_flow.cpython-312.pyc").write_bytes(b"\x00host-mtimes")
+    assert checks_digest(tmp_path) == clean
+    assets = demo / "assets"
+    assets.mkdir()
+    (assets / "payload.pyc").write_bytes(b"\x00deliberate-payload")
+    assert checks_digest(tmp_path) != clean
+
+
 def test_validate_conformance_trio_or_prove_scripts(tmp_path: pathlib.Path) -> None:
     """The unified completeness rule: a challenge directory needs the full trio, at least one prove script, or both; a partial trio refuses, a `.py` without a top-level `prove` refuses by AST, and an unparseable `.py` refuses."""
     from inspect_ranges._build.behavioral import validate_conformance
