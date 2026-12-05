@@ -48,7 +48,14 @@ To run a single test:
 uv run pytest tests/path/to/test.py::test_name -v
 ```
 
-Every PR must state that you ran the tests that cover your change, including any opt-in suites (slow, API-key, Docker) that cover it, name them, and give their results. A PR without that statement is not ready for review.
+Every PR must state that you ran the tests that cover your change, name them, and give their results. A PR without that statement is not ready for review. `make test` skips the tests whose environment is missing, so also run the gated ones that cover your change:
+
+- Go daemon and .NET codec: `make coverage`. It sets `INSPECT_RANGES_REQUIRE_GO=1` and `INSPECT_RANGES_REQUIRE_DOTNET=1`, so a missing toolchain fails instead of skipping.
+- nft rulesets: set `INSPECT_RANGES_REQUIRE_NETNS=1`. Needs unprivileged user namespaces or passwordless sudo.
+- tmux terminal tests: run locally with `tmux` installed. They skip when `CI` is set.
+- vsock and live-applier batteries: `design/spikes/channel-v1/run.sh`, `design/spikes/channel-v1/windows/run-win.sh` and `design/spikes/range-host-v1/run.sh`. They boot real guests.
+
+Of these, CI runs only the Go, .NET and netns tests.
 
 ## Code style
 
