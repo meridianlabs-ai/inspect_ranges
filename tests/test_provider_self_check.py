@@ -13,6 +13,7 @@ import time
 import uuid
 from collections.abc import Awaitable, Callable, Iterator
 from dataclasses import dataclass
+from importlib.metadata import version
 from pathlib import Path
 
 import inspect_ai.util._sandbox.self_check as self_check_module
@@ -30,6 +31,7 @@ from inspect_ranges._compiler.plan import Totals
 from inspect_ranges._host import LeasePlacement, RemoteHostProvider, SampleSpec
 from inspect_ranges._provider.provider import RangeSandboxEnvironment
 from inspect_ranges._provider.state import SampleHandle
+from packaging.version import Version
 
 from tests.applier_fixture import wait_for_socket
 from tests.local_endpoint import LocalEndpoint
@@ -348,7 +350,11 @@ def test_check_inventory_matches_the_installed_suite() -> None:
     # 47 as of inspect-ai 0.3.288: test_exec_timeout_not_raised_on_command_exit_124
     # joined (UKGovernmentBEIS/inspect_ai#6183); no xfail pin, since the
     # provider reports timeouts out of band (daemon ETIME), never from rc 124
-    assert len(CHECKS) == 47, (
+    # 50 as of inspect-ai 0.3.296: test_exec_no_input_eof,
+    # test_exec_no_input_read and test_exec_no_input_continues_after_eof
+    # joined (UKGovernmentBEIS/inspect_ai#6929)
+    expected = 50 if Version(version("inspect-ai")) >= Version("0.3.296") else 47
+    assert len(CHECKS) == expected, (
         f"inspect-ai self_check now exports {len(CHECKS)} checks; "
         "review the delta and update the harness expectations"
     )
