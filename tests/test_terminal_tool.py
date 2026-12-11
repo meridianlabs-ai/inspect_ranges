@@ -6,10 +6,14 @@ The suite skips on CI: these are real-timing tests (polling deltas, blocking wai
 """
 
 import asyncio
+import fcntl
 import os
+import pty
 import shutil
 import signal
+import struct
 import subprocess
+import termios
 import uuid
 from collections.abc import Iterator
 from pathlib import Path
@@ -22,7 +26,13 @@ from inspect_ai.util import ExecResult
 from inspect_ai.util._sandbox.exec_remote import ExecStdout
 from inspect_ai.util._store import Store, init_subtask_store
 from inspect_ranges import terminal
-from inspect_ranges._terminal.session import SEND_CHUNK_CHARS, SINK_DIR, sink_path
+from inspect_ranges._terminal.session import (
+    PANE_HEIGHT,
+    PANE_WIDTH,
+    SEND_CHUNK_CHARS,
+    SINK_DIR,
+    sink_path,
+)
 from inspect_ranges._terminal.tool import (
     _terminal_viewer,  # pyright: ignore[reportPrivateUsage]
     discard_terminal_state,
@@ -507,6 +517,55 @@ def test_open_applies_history_limit(armed: tuple[Any, Store, str]) -> None:
     asyncio.run(scenario())
 
 
+def test_open_holds_pane_size_with_other_client_attached(
+    armed: tuple[Any, Store, str],
+) -> None:
+    """A session opens at the fixed pane size when a client of another size is attached to the tmux server: the echo scrub locates wraps by `PANE_WIDTH`."""
+    tool, _, session = armed
+    holder = f"{session}-holder"
+    controller, client_tty = pty.openpty()
+    fcntl.ioctl(client_tty, termios.TIOCSWINSZ, struct.pack("HHHH", 30, 100, 0, 0))
+    env = {k: v for k, v in os.environ.items() if k != "TMUX"} | {"TERM": "xterm"}
+    client = subprocess.Popen(
+        ["tmux", "new-session", "-s", holder],
+        stdin=client_tty,
+        stdout=client_tty,
+        stderr=client_tty,
+        env=env,
+        start_new_session=True,
+    )
+
+    def tmux(*args: str) -> str:
+        shown = subprocess.run(["tmux", *args], capture_output=True, text=True)
+        return shown.stdout.strip()
+
+    async def scenario() -> None:
+        async with asyncio.timeout(30):
+            while (
+                tmux("list-clients", "-t", f"={holder}", "-F", "#{client_width}")
+                != "100"
+            ):
+                await asyncio.sleep(0.1)
+        await tool(action="open", session=session)
+        size = tmux(
+            "display-message",
+            "-p",
+            "-t",
+            f"={session}:",
+            "#{pane_width}x#{pane_height}",
+        )
+        assert size == f"{PANE_WIDTH}x{PANE_HEIGHT}"
+        await tool(action="close", session=session)
+
+    try:
+        asyncio.run(scenario())
+    finally:
+        tmux("kill-session", "-t", f"={holder}")
+        client.wait(timeout=30)
+        os.close(controller)
+        os.close(client_tty)
+
+
 def test_oversized_send_chunks_through(armed: tuple[Any, Store, str]) -> None:
     """A send larger than tmux's ~16 KB client command limit must type through in chunks rather than fail with "command too long" (payload delivery through a session is a core workflow)."""
     tool, _, session = armed
@@ -514,6 +573,12 @@ def test_oversized_send_chunks_through(armed: tuple[Any, Store, str]) -> None:
 
     async def scenario() -> None:
         await tool(action="open", session=session)
+        # a line typed before the shell's line editor takes the tty out of
+        # canonical mode is cut at the kernel's 4095-byte line limit, so wait
+        # for the shell to run a command first
+        await tool(
+            action="send", session=session, keystrokes="echo settle\n", block=True
+        )
         result = await tool(
             action="send",
             session=session,
