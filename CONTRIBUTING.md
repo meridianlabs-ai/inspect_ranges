@@ -48,7 +48,7 @@ To run a single test:
 uv run pytest tests/path/to/test.py::test_name -v
 ```
 
-Every PR must state that you ran the tests that cover your change, name them, and give their results. A PR without that statement is not ready for review. `make test` skips the tests whose environment is missing, so also run the gated ones that cover your change:
+Every PR must state that you ran the tests that cover your change, name them, and give their results. A PR without that statement is not ready for review. `make test` skips the tests whose environment is missing, so also run the opt-in ones that cover your change:
 
 - Go daemon and .NET codec: `make coverage`. It sets `INSPECT_RANGES_REQUIRE_GO=1` and `INSPECT_RANGES_REQUIRE_DOTNET=1`, so a missing toolchain fails instead of skipping.
 - nft rulesets: set `INSPECT_RANGES_REQUIRE_NETNS=1`. Needs unprivileged user namespaces or passwordless sudo.

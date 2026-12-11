@@ -10,7 +10,7 @@
 - Error handling: do not use Exceptions gratuitously, unless an error is expected in a context and needs to be computed on it should be allowed to propagate.
 - Respect existing patterns
 - Before committing, run the appropriate checks for code you touched (lint, typecheck, test)
-- **Tests run.** Before opening any PR, run the tests that cover your change. `make test` skips gated tests when their environment is missing, so also run the gated ones that cover it: `make coverage` (Go and .NET), `INSPECT_RANGES_REQUIRE_NETNS=1` (nft rulesets), a local run with `tmux` (terminal tests skip under `CI`), and the vsock and live-applier batteries under `design/spikes/` (see CONTRIBUTING.md). The PR description must state that you ran them, name them, and give their results. A PR without that statement is not ready for review.
+- **Tests run.** Before opening any PR, run the tests that cover your change. `make test` skips opt-in tests when their environment is missing, so also run the opt-in ones that cover it: `make coverage` (Go and .NET), `INSPECT_RANGES_REQUIRE_NETNS=1` (nft rulesets), a local run with `tmux` (terminal tests skip under `CI`), and the vsock and live-applier batteries under `design/spikes/` (see CONTRIBUTING.md). The PR description must state that you ran them, name them, and give their results. A PR without that statement is not ready for review.
 
 ### Testing
 - Test observable behavior, not internal implementation details
