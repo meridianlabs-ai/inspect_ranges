@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """range-host-v1 slice-4 battery main: the separated topology on one host, for real.
 
-A REAL `inspect-ranges applier` process serves the socket; this script is the real driver process. Stages: (A) realize-to-ready of the multi-guest range with the stage stream observed in seam vocabulary and the heartbeat polled across the whole lifecycle (pending/booting during realize, ready after, connect-refusal after teardown); (B) the portable conformance suite over the LIVE applier with `realize_digest()` pointed at a genuinely rendered bundle, driven in three sequential pytest phases (realize boots the suite's own range; guest tests ride the registered relay; teardown closes it); (C) inspect-ai's full `self_check` (44 checks, EMPTY two-sided pin) through `RemoteRangeHost` on a realizer-booted range reached purely through the registered entry point with `INSPECT_RANGES_HOST=uds:`, plus the local-versus-UDS wall-clock comparison.
+A REAL `inspect-ranges applier` process serves the socket; this script is the real driver process. Stages: (A) realize-to-ready of the multi-guest range with the stage stream observed in seam vocabulary and the heartbeat polled across the whole lifecycle (pending/booting during realize, ready after, connect-refusal after teardown); (B) the portable conformance suite over the LIVE applier with `realize_digest()` pointed at a genuinely rendered bundle, driven in three sequential pytest phases (realize boots the suite's own range; guest tests ride the registered relay; teardown closes it); (C) inspect-ai's full `self_check` (47 checks, EMPTY two-sided pin) through `RemoteRangeHost` on a realizer-booted range reached purely through the registered entry point with `INSPECT_RANGES_HOST=uds:`, plus the local-versus-UDS wall-clock comparison.
 
 Battery CID band: 20000+ for the battery's own direct allocations (documented beside the other bands in naming.py); provider-driven samples ride the allocator's 10000+ partition as in production.
 """
@@ -21,6 +21,8 @@ sys.path.insert(0, str(SPIKE))
 from applier_proc import SOCKET, start_applier  # noqa: E402 - spike-local helper
 
 TASK = "range-host-battery"
+SELF_CHECKS = 47
+"""The checks inspect-ai's `self_check` exports at the locked version, the count `tests/test_provider_self_check.py` asserts."""
 
 failures: list[str] = []
 timings: dict[str, float] = {}
@@ -182,11 +184,13 @@ async def live_conformance(state_dir: Path, image_cache: Path) -> None:
 
 
 async def self_check_and_timings(state_dir: Path) -> None:
-    """Stage C: self_check 44/44 (EMPTY pin) through the entry point over `uds:`, then the local-versus-UDS wall clock."""
+    """Stage C: self_check 47/47 (EMPTY pin) through the entry point over `uds:`, then the local-versus-UDS wall clock."""
     import inspect_ai.util._sandbox.self_check as self_check_module
     from inspect_ai._util.entrypoints import ensure_entry_points
     from inspect_ai.util._sandbox.lifecycle import sandbox_lifecycle_scope
     from inspect_ai.util._sandbox.registry import registry_find_sandboxenv
+
+    from inspect_ranges._provider.provider import RangeSandboxEnvironment
 
     ensure_entry_points()
     env_type = registry_find_sandboxenv("range")
@@ -198,7 +202,10 @@ async def self_check_and_timings(state_dir: Path) -> None:
             await env_type.task_init(TASK, str(SPEC))
             envs = await env_type.sample_init(TASK, str(SPEC), {"__sample_id__": backend.split(":")[0]})
             try:
-                attacker, web = envs["attacker"], envs["web"]
+                attacker = envs["attacker"]
+                # the provider registers only the foothold, so the battery
+                # builds the target's environment on the same sample handle
+                web = RangeSandboxEnvironment("web", attacker._handle)
                 result = await attacker.exec(["id", "-un"])
                 check(f"[{backend.split(':')[0]}] exec runs as agent", result.success and result.stdout.strip() == "agent", result.stderr)
                 if run_checks:
@@ -211,7 +218,7 @@ async def self_check_and_timings(state_dir: Path) -> None:
                     body = await web.read_file("probe.txt")
                     check("file round trip on the named guest over the relay", body == "cross-guest")
                     checks = [(name, getattr(self_check_module, name)) for name in self_check_module.__all__]
-                    check("self_check exports 44 checks", len(checks) == 44, str(len(checks)))
+                    check(f"self_check exports {SELF_CHECKS} checks", len(checks) == SELF_CHECKS, str(len(checks)))
                     failed: list[tuple[str, str]] = []
                     for name, fn in sorted(checks):
                         try:
@@ -220,7 +227,7 @@ async def self_check_and_timings(state_dir: Path) -> None:
                             failed.append((name, f"{type(error).__name__}: {error}"))
                     for name, reason in failed:
                         print(f"       self_check FAIL {name}: {reason[:140]}")
-                    check("self_check 44/44 through RemoteRangeHost (empty pin)", not failed, f"{len(failed)} failed")
+                    check(f"self_check {SELF_CHECKS}/{SELF_CHECKS} through RemoteRangeHost (empty pin)", not failed, f"{len(failed)} failed")
             finally:
                 try:
                     await env_type.sample_cleanup(TASK, str(SPEC), envs, False)

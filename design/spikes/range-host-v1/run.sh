@@ -3,7 +3,7 @@
 # A real `inspect-ranges applier` process and real driver processes against
 # realizer-booted ranges. Stages: derive the recipe-v4 golden; battery_main
 # (observed realize-to-ready with heartbeat across the lifecycle, the portable
-# suite over the live applier at a real rendered bundle, self_check 44/44
+# suite over the live applier at a real rendered bundle, self_check 47/47
 # through RemoteRangeHost at the EMPTY pin, the local-vs-UDS wall clock); the
 # lifecycle matrix (concurrency, wedged teardown + applier restart, kill -9 +
 # fresh-shell reaper through the live applier, forced expiry with the loud
