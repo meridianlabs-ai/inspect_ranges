@@ -9,6 +9,7 @@ from inspect_ranges._host import (
     HostBackend,
     HostBackendContext,
     HostFacts,
+    HostImage,
     HostLease,
     LeasePlacement,
     LeaseStore,
@@ -17,6 +18,7 @@ from inspect_ranges._host import (
     RemoteHostProvider,
     SampleSpec,
     parse_host_backend,
+    read_host_images,
     resolve_host_backend,
 )
 
@@ -56,6 +58,37 @@ def separated_backend_factory(ctx: HostBackendContext) -> HostBackend:
         channel_for_lease=lambda lease: MessageChannel(
             _NeverTransport(), label=lease.project
         ),
+    )
+
+
+HOST_IMAGES = {"a.qcow2": HostImage(digest=f"sha256:{'ab' * 32}", virtual_gb=40)}
+
+
+def host_images_backend_factory(ctx: HostBackendContext) -> HostBackend:
+    """A separated test backend whose range host has its own image cache; other test modules resolve it by dotted path. Its config is the path of a file the loader appends a line to on each call, so a test counts loads in its own `tmp_path`."""
+
+    def load() -> dict[str, HostImage]:
+        with Path(ctx.config or "").open("a") as loads:
+            loads.write("load\n")
+        return HOST_IMAGES
+
+    return HostBackend(
+        provider=_StubProvider(ctx),
+        channel_for_lease=lambda lease: MessageChannel(
+            _NeverTransport(), label=lease.project
+        ),
+        host_images=load,
+    )
+
+
+def host_images_file_backend_factory(ctx: HostBackendContext) -> HostBackend:
+    """A separated test backend that reads its range host's image list from the path in its config."""
+    return HostBackend(
+        provider=_StubProvider(ctx),
+        channel_for_lease=lambda lease: MessageChannel(
+            _NeverTransport(), label=lease.project
+        ),
+        host_images=lambda: read_host_images(Path(ctx.config or "")),
     )
 
 
@@ -120,6 +153,7 @@ def test_local_resolves_to_the_co_resident_bundle(tmp_path: Path) -> None:
     assert isinstance(bundle.provider, LocalHostProvider)
     assert not bundle.separated
     assert bundle.reclaimer() is None, "the reaper's direct down applies"
+    assert bundle.host_images is None
 
 
 def test_uds_resolves_to_the_separated_bundle(tmp_path: Path) -> None:
@@ -129,6 +163,24 @@ def test_uds_resolves_to_the_separated_bundle(tmp_path: Path) -> None:
     assert bundle.reclaim is not None, (
         "the uds bundle carries its applier-with-direct-down-fallback connector"
     )
+    assert bundle.host_images is None, "a uds host shares the driver's image cache"
+
+
+def test_resolving_a_backend_does_not_load_its_host_images(tmp_path: Path) -> None:
+    """The reaper and `doctor` resolve a backend where its image list may not be available: resolution and the reclaimer leave the loader alone."""
+    loads = tmp_path / "loads"
+    origin = f"tests.test_host_backend.host_images_backend_factory:{loads}"
+    bundle = resolve_host_backend(origin, tmp_path)
+    assert bundle.reclaimer() is not None
+    assert not loads.exists()
+    assert bundle.host_images is not None
+    assert bundle.host_images() == HOST_IMAGES
+
+
+def test_host_images_need_a_separated_backend(tmp_path: Path) -> None:
+    context = HostBackendContext(origin="x.y", config=None, state_dir=tmp_path)
+    with pytest.raises(ValueError, match="host_images needs a separated backend"):
+        HostBackend(provider=_StubProvider(context), host_images=lambda: HOST_IMAGES)
 
 
 def test_custom_value_resolves_through_its_factory(tmp_path: Path) -> None:

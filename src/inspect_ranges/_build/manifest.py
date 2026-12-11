@@ -27,6 +27,7 @@ from ..types import (
 )
 
 if TYPE_CHECKING:
+    from .._compiler.plan import HostImage
     from ..types import RangeSpec
 from .recipes import ResolvedRecipe, VarValue
 from .verify import DeclarationResult
@@ -605,6 +606,7 @@ def apply_build_manifest(
     *,
     image_cache: Path,
     build_cache: Path,
+    host_images: "dict[str, HostImage] | None" = None,
 ) -> "tuple[RangeSpec, frozenset[str], BuildManifest | None]":
     """The build-aware runtime gate (ratified 2026-10-17): consume a matching build manifest, or refuse.
 
@@ -667,7 +669,9 @@ def apply_build_manifest(
                 )
             ]
         )
-    swapped, sections = swap_realized_spec(spec, manifest, image_cache=image_cache)
+    swapped, sections = swap_realized_spec(
+        spec, manifest, image_cache=image_cache, host_images=host_images
+    )
     return swapped, sections, manifest
 
 
@@ -700,11 +704,20 @@ def _golden_digest_sidecar_first(
     return resolve_image_reference(reference, image_cache).digest
 
 
+def _host_digest(host_images: "dict[str, HostImage]", reference: str) -> str | None:
+    """The digest a range host's image list gives for an image reference, or `None` when the image is not in it."""
+    from .._compiler.plan import image_file_name
+
+    image = host_images.get(image_file_name(reference))
+    return image.digest if image is not None else None
+
+
 def swap_realized_spec(
     spec: "RangeSpec",
     manifest: "BuildManifest",
     *,
     image_cache: Path,
+    host_images: "dict[str, HostImage] | None" = None,
 ) -> "tuple[RangeSpec, frozenset[str]]":
     """The gate's consumption step on an already-matched manifest: every content guest (host, router, or attack box) boots its digest-verified realized image.
 
@@ -748,20 +761,35 @@ def swap_realized_spec(
         # golden too or an unverified composition boots under a proven claim
         # (round-1 review)
         if record.golden_reference not in golden_digests:
-            golden_digests[record.golden_reference] = _golden_digest_sidecar_first(
-                record.golden_reference, image_cache
+            golden_digests[record.golden_reference] = (
+                _golden_digest_sidecar_first(record.golden_reference, image_cache)
+                if host_images is None
+                else _host_digest(host_images, record.golden_reference)
             )
         golden_digest = golden_digests[record.golden_reference]
         if golden_digest is None:
             raise refuse(
-                f"the golden image {record.golden_reference!r} backing guest {host.name!r} is not in the image cache",
-                "re-derive the golden, or pull the build artifacts into the cache",
+                f"the golden image {record.golden_reference!r} backing guest {host.name!r} is not in {'the image cache' if host_images is None else 'the range host image list'}",
+                "re-derive the golden, or pull the build artifacts into the cache"
+                if host_images is None
+                else "put the build's images in the range host's cache and print its image list again (`inspect-ranges images list --json`)",
             )
         if golden_digest != record.golden_digest:
             raise refuse(
                 f"the golden image {record.golden_reference!r} backing guest {host.name!r} changed since the build",
                 "the realized overlay would boot over a composition that was never verified; rebuild, or finish/revert the golden's move (an interrupted images refresh re-runs; a deliberate one wants a rebuild against the new golden)",
             )
+        if host_images is not None:
+            # the host's verify-images hashes its copy against this digest
+            if _host_digest(host_images, record.realized_file) != (
+                f"sha256:{record.realized_sha256}"
+            ):
+                raise refuse(
+                    f"the range host's image list does not list the realized image {record.realized_file!r} for guest {host.name!r} at the manifest's digest",
+                    "put the build's images in the range host's cache and print its image list again (`inspect-ranges images list --json`)",
+                )
+            host.image = record.realized_file
+            continue
         realized = image_cache / record.realized_file
         if not realized.is_file():
             raise refuse(
@@ -786,5 +814,13 @@ def swap_realized_spec(
                     "the cache copy changed since the build; rebuild",
                 )
         host.image = record.realized_file
+    if host_images is not None:
+        for base in manifest.base_images:
+            # the digest is empty for an image that was missing at build time
+            if base.digest and _host_digest(host_images, base.reference) != base.digest:
+                raise refuse(
+                    f"the range host's image list does not list the base image {base.file!r} for guest {base.guest!r} at the manifest's digest",
+                    "put the build's images in the range host's cache and print its image list again (`inspect-ranges images list --json`)",
+                )
     assert isinstance(swapped, _RangeSpec)
     return swapped, frozenset(manifest.realized_sections)

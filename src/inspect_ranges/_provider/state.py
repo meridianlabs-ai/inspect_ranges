@@ -23,7 +23,13 @@ from .._build.manifest import (
 )
 from .._channel.channel import MessageChannel
 from .._channel.vsock import HybridEndpoint
-from .._compiler.plan import PlanOptions, ResolvedPlan, Totals, resolve_plan
+from .._compiler.plan import (
+    HostImage,
+    PlanOptions,
+    ResolvedPlan,
+    Totals,
+    resolve_plan,
+)
 from .._compiler.render import render_bundle
 from .._host.host import HostProvider, RangeHost
 from .._host.reaper import OriginResolver
@@ -123,7 +129,12 @@ class SampleHandle:
     """Driver-side VMM-process liveness (`_runtime.up.vmm_liveness`), injected by whichever path constructed the handle (provider, oracle attach, the build's proof boot); the oracle's `alive()` reads it. `None` means the seam is absent (unit fixtures) and `alive()` refuses."""
 
 
-def ensure_pulled(spec: "RangeSpec", *, image_cache: Path) -> None:
+def ensure_pulled(
+    spec: "RangeSpec",
+    *,
+    image_cache: Path,
+    host_images: dict[str, HostImage] | None = None,
+) -> None:
     """The implicit resolve-verify-fetch at init (Journey B): once per distinct sandbox config, before the eval UI comes up, with docker-pull-shaped progress; the warm path costs one spec hash plus artifact-presence checks and zero network. Failures surface as inspect's clean prerequisite refusals (the coded message, never a traceback) and abort the run before any sample starts."""
     from .._build.recipes import default_recipe_cache
     from .._dist.errors import DistError
@@ -138,12 +149,13 @@ def ensure_pulled(spec: "RangeSpec", *, image_cache: Path) -> None:
             build_cache=default_build_cache(),
             recipe_cache=default_recipe_cache(),
             progress=display,
+            host_images=host_images,
         )
         # the catalog tier: images outside the build closure (the attacker's
         # default `attack`, bare-name goldens) pull the same implicit way, so
         # a clean machine's first eval needs no explicit pull verbs
         pulled_images = ensure_images_available(
-            spec, image_cache=image_cache, progress=display
+            spec, image_cache=image_cache, progress=display, host_images=host_images
         )
     except DistError as error:
         display.close()
@@ -185,6 +197,7 @@ class ProviderRuntime:
         """The pinned attack-box origins whose release eval init fetched and whose host probe passed in this run."""
         self.attack_box_probe_lock = asyncio.Lock()
         """Serializes the fetch-and-probe, so concurrent task inits pay the cold download once."""
+        self._host_images: "tuple[HostBackend, dict[str, HostImage]] | None" = None
         self.host_backend = os.environ.get("INSPECT_RANGES_HOST", "local")
         self._admission: WeightedAdmission | None = None
         self._allocator: CidAllocator | None = None
@@ -232,6 +245,23 @@ class ProviderRuntime:
         return self._resolved_backend().separated
 
     @property
+    def host_images(self) -> dict[str, HostImage] | None:
+        """The selected backend's range host image list (`HostBackend.host_images`, loaded once per backend); `None` when the host boots from the driver's image cache. A list that is missing or does not validate refuses as a prerequisite error, like a failed pull."""
+        backend = self._resolved_backend()
+        if backend.host_images is None:
+            return None
+        if self._host_images is None or self._host_images[0] is not backend:
+            try:
+                listed = backend.host_images()
+            except (OSError, ValueError) as error:
+                raise prerequisite_error(
+                    f"cannot load the range host's image list for backend {self.host_backend!r} "
+                    f"(print it on the range host with `inspect-ranges images list --json`): {error}"
+                ) from error
+            self._host_images = (backend, listed)
+        return self._host_images[1]
+
+    @property
     def admission(self) -> WeightedAdmission:
         """The weighted gate, constructed lazily inside the event loop that uses it."""
         if self._admission is None:
@@ -276,9 +306,12 @@ class ProviderRuntime:
         if cached is not None:
             return cached
         spec = resolver()
-        ensure_pulled(spec, image_cache=self.image_cache)
+        ensure_pulled(spec, image_cache=self.image_cache, host_images=self.host_images)
         spec, realized_sections, consumed = apply_build_manifest(
-            spec, image_cache=self.image_cache, build_cache=default_build_cache()
+            spec,
+            image_cache=self.image_cache,
+            build_cache=default_build_cache(),
+            host_images=self.host_images,
         )
         backings = realized_backings(consumed) if consumed else {}
         plan = resolve_plan(
@@ -302,6 +335,7 @@ class ProviderRuntime:
         if cid_base is None:
             return PlanOptions(
                 image_cache=self.image_cache,
+                host_images=self.host_images,
                 evidence_capture=evidence_capture,
                 probe_segments=probe_segments,
                 realized_sections=realized_sections,
@@ -310,6 +344,7 @@ class ProviderRuntime:
             )
         return PlanOptions(
             image_cache=self.image_cache,
+            host_images=self.host_images,
             cid_base=cid_base,
             evidence_capture=evidence_capture,
             probe_segments=probe_segments,

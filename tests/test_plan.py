@@ -13,7 +13,7 @@ from inspect_ranges._compiler import (
     render_bundle,
     resolve_plan,
 )
-from inspect_ranges._compiler.plan import spec_sha256
+from inspect_ranges._compiler.plan import HostImage, spec_sha256
 from inspect_ranges._runtime.rangeimage import range_image_context
 from inspect_ranges.types import (
     Attacker,
@@ -75,6 +75,31 @@ def test_egress_uplink_derived_from_modes(cache: Path) -> None:
     assert not resolve_plan(
         two_segment_spec(), options(cache)
     ).requirements.egress_uplink
+
+
+def test_host_images_replace_the_cache_for_digests(tmp_path: Path) -> None:
+    """With a range host image list, an image's digest is the list's whether or not the driver's cache holds a copy, and an image that is not in the list does not have one."""
+    images = tmp_path / "images"
+    images.mkdir()
+    (images / "remote-image.qcow2").write_bytes(b"the driver's copy")
+    listed = f"sha256:{'ab' * 32}"
+    spec = two_segment_spec()
+    spec.hosts[0].image = "remote-image"
+
+    def digest(host_images: dict[str, HostImage]) -> str | None:
+        plan = resolve_plan(
+            spec, PlanOptions(image_cache=images, host_images=host_images)
+        )
+        return plan.guests[0].image.digest
+
+    assert digest({"remote-image.qcow2": HostImage(digest=listed)}) == listed
+    assert digest({}) is None
+    with pytest.raises(
+        IssueError, match="not in the range host's image list"
+    ) as refusal:
+        render_bundle(spec, tmp_path / "bundle", PlanOptions(host_images={}))
+    assert refusal.value.issues[0].code == "image-not-in-cache"
+    assert "images list --json" in (refusal.value.issues[0].hint or "")
 
 
 def test_image_cache_miss_is_loud(cache: Path, tmp_path: Path) -> None:

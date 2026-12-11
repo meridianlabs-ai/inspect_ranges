@@ -6,7 +6,7 @@ from pathlib import Path
 from typing import cast
 
 import pytest
-from inspect_ranges._compiler.plan import spec_sha256
+from inspect_ranges._compiler.plan import HostImage, spec_sha256
 from inspect_ranges._dist import (
     DistError,
     parse_location,
@@ -800,6 +800,145 @@ def test_warm_path_heals_pruned_artifacts(
     assert healed is not None
     assert (images / fixture.realized_file).is_file()
     assert load_manifest(builds, "distfix") is not None
+
+
+def test_host_image_list_plans_a_built_range_from_its_manifest(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """With a range host image list a driver needs only the build manifest for a built range: the warm path and the build gate pass on an empty image cache, and the gate refuses a list that does not hold the build's images, or a base image the manifest records, at the manifest's digests."""
+    from inspect_ranges._build.manifest import BaseImageRecord as Base
+    from inspect_ranges._build.manifest import (
+        apply_build_manifest,
+        load_manifest,
+        save_manifest,
+    )
+    from inspect_ranges._compiler import PlanOptions, resolve_plan
+    from inspect_ranges._dist.errors import DistError
+    from inspect_ranges._dist.resolve import NEVER_PULL_ENV, ensure_build_available
+    from inspect_ranges.types import IssueError, RangeSpec
+
+    fixture = Fixture(tmp_path)
+    spec = cast(RangeSpec, _spec_for_fixture(fixture, tmp_path))
+    images = tmp_path / "driver-images"
+    images.mkdir()
+    builds, recipes = fixture.build_cache, tmp_path / "recipes"
+    monkeypatch.setenv(NEVER_PULL_ENV, "1")
+    # a base image outside the build, and one that was missing at build time
+    router = Base(
+        guest="edge",
+        kind="router",
+        reference="edge-os",
+        file="edge-os.qcow2",
+        digest=f"sha256:{'cd' * 32}",
+    )
+    unresolved = Base(
+        guest="spare", kind="host", reference="spare", file="spare.qcow2", digest=""
+    )
+    save_manifest(
+        fixture.manifest.model_copy(
+            update={"base_images": (*fixture.manifest.base_images, router, unresolved)}
+        ),
+        builds,
+    )
+    manifest = load_manifest(builds, spec.meta.name)
+    assert manifest is not None
+    record = manifest.guests[0]
+    realized = HostImage(digest=f"sha256:{record.realized_sha256}")
+    listed = {
+        record.realized_file: realized,
+        "focal-guest.qcow2": HostImage(digest=record.golden_digest),
+        router.file: HostImage(digest=router.digest),
+    }
+
+    assert (
+        ensure_build_available(
+            spec,
+            image_cache=images,
+            build_cache=builds,
+            recipe_cache=recipes,
+            host_images=listed,
+        )
+        is None
+    )
+    swapped, sections, _ = apply_build_manifest(
+        spec, image_cache=images, build_cache=builds, host_images=listed
+    )
+    plan = resolve_plan(
+        swapped,
+        PlanOptions(image_cache=images, host_images=listed, realized_sections=sections),
+    )
+    planned = {guest.image.file: guest.image.digest for guest in plan.guests}
+    assert planned[record.realized_file] == realized.digest
+
+    stale = HostImage(digest=f"sha256:{'0' * 64}")
+    relist = "images list --json"
+    for wrong, reason, hint in [
+        ({"focal-guest.qcow2": listed["focal-guest.qcow2"]}, "does not list", relist),
+        (listed | {record.realized_file: stale}, "does not list", relist),
+        (
+            {record.realized_file: realized},
+            "not in the range host image list",
+            relist,
+        ),
+        (listed | {"focal-guest.qcow2": stale}, "changed since the build", "rebuild"),
+        (listed | {router.file: stale}, "does not list the base image", relist),
+        (
+            {file: image for file, image in listed.items() if file != router.file},
+            "does not list the base image",
+            relist,
+        ),
+    ]:
+        with pytest.raises(IssueError, match=reason) as refusal:
+            apply_build_manifest(
+                spec, image_cache=images, build_cache=builds, host_images=wrong
+            )
+        assert refusal.value.issues[0].code == "range-not-built"
+        assert hint in (refusal.value.issues[0].hint or "")
+
+    cases: list[tuple[Path, dict[str, HostImage] | None]] = [
+        (builds, None),  # no list: the images are missing
+        (tmp_path / "no-builds", listed),  # a list, but no manifest
+    ]
+    for build_cache, host_images in cases:
+        with pytest.raises(DistError) as pull_refusal:
+            ensure_build_available(
+                spec,
+                image_cache=images,
+                build_cache=build_cache,
+                recipe_cache=recipes,
+                host_images=host_images,
+            )
+        assert pull_refusal.value.code == "never-pull"
+
+
+def test_host_image_list_stops_the_catalog_pull(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A driver with a range host image list does not pull catalog images, since a copy in its own cache would not reach the host. It refuses one the list lacks."""
+    from inspect_ranges._compiler.plan import image_file_name
+    from inspect_ranges._dist.errors import DistError
+    from inspect_ranges._dist.resolve import (
+        NEVER_PULL_ENV,
+        catalog_image_references,
+        ensure_images_available,
+    )
+
+    spec = load_range(spec_file(tmp_path))
+    images = tmp_path / "driver-images"
+    images.mkdir()
+    monkeypatch.setenv(NEVER_PULL_ENV, "1")
+
+    listed = {
+        image_file_name(name): HostImage(digest=f"sha256:{'ab' * 32}")
+        for name in catalog_image_references(spec)
+    }
+    assert listed, "the spec has images outside a build"
+    assert ensure_images_available(spec, image_cache=images, host_images=listed) == []
+    with pytest.raises(DistError, match="images list --json") as unlisted:
+        ensure_images_available(spec, image_cache=images, host_images={})
+    assert unlisted.value.code == "image-not-on-host"
+    with pytest.raises(DistError, match="never-pull"):
+        ensure_images_available(spec, image_cache=images)
 
 
 def test_catalog_image_references_applies_defaults() -> None:

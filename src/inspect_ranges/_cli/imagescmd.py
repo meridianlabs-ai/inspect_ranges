@@ -1,5 +1,6 @@
 """`inspect-ranges images`: golden derivation and cache listing."""
 
+import json
 from pathlib import Path
 
 import click
@@ -10,7 +11,7 @@ from .._build.manifest import (
     recorded_realized_files,
 )
 from .._runtime import DeriveError, derive_golden, list_images
-from .._runtime.images import RECIPE_VERSION, default_image_cache
+from .._runtime.images import RECIPE_VERSION, default_image_cache, list_host_images
 from .._runtime.winimage import WIN_RECIPE_VERSION
 
 
@@ -215,10 +216,27 @@ def derive_windows(
     show_default="~/.cache/inspect-ranges/images (or INSPECT_RANGES_IMAGE_CACHE)",
     help="Image cache to list.",
 )
-def list_cmd(image_cache: Path | None) -> None:
+@click.option(
+    "--json",
+    "as_json",
+    is_flag=True,
+    help="Print each image file's digest and disk size as JSON. Hashes every image. A backend whose range host has its own image cache loads this with `read_host_images`.",
+)
+def list_cmd(image_cache: Path | None, as_json: bool) -> None:
     """List the cache: managed goldens with provenance, then unmanaged files."""
     if image_cache is None:
         image_cache = default_image_cache()
+    if as_json:
+        try:
+            listed = list_host_images(image_cache)
+        except OSError as error:
+            raise click.ClickException(f"cannot read image cache: {error}") from error
+        click.echo(
+            json.dumps(
+                {file: image.model_dump() for file, image in listed.items()}, indent=2
+            )
+        )
+        return
     try:
         managed, realized, unmanaged = list_images(image_cache)
     except OSError as error:

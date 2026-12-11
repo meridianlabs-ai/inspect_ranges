@@ -109,6 +109,29 @@ def fleet(ctx: HostBackendContext) -> HostBackend:
 
 `provider` is the `HostProvider`. `channel_for_lease` marks the backend separated: supply it and the runtime derives its boot, teardown, and per-guest channel seams from it, the way the `uds:` backend is built; leave it `None` for a co-resident backend. A separated backend implements one `Transport` (per-endpoint `connect`) and wraps it in `MessageChannel`, inheriting the whole wire discipline: request ids with idempotent resend, retries, layered budgets, and strict validation of every reply as untrusted input. The optional `reclaim` overrides the reaper's teardown connector, and `doctor_probe` gives `inspect-ranges doctor` a reachability check.
 
+A range host on another machine has its own image cache. Give the backend a list of that cache's images as `host_images`, and the driver does not need the images. Print the list on the host after seeding its cache:
+
+``` {.bash .fragment}
+inspect-ranges images list --json > host-images.json
+```
+
+Then give the backend a loader for it:
+
+``` {.python .fragment}
+from inspect_ranges.host import read_host_images
+
+HostBackend(
+    ...,
+    host_images=lambda: read_host_images(Path("host-images.json")),
+)
+```
+
+The driver calls the loader once, before planning. The reaper and `doctor` do not call it, so they work where the list is not available.
+
+The list gives each image's digest and disk size. The driver plans from it. For a built range the driver still needs the build manifest, and it refuses to plan when the list does not hold the images the manifest records at the manifest's digests. The host's `up` hashes its own copy against each planned digest, so a list that has fallen behind the cache refuses at boot.
+
+Print the list when you seed the host, before any agent has run on it, and keep it with the driver. For an image the build manifest does not record, such as the default attack box, the list is the driver's only source for the digest.
+
 Two requirements make crash recovery work:
 
 - **Stamp the origin.** The provider must record `ctx.origin` verbatim as each lease's origin (`LeaseStore.acquire(origin=...)`). The value is the self-describing teardown address: a fresh process re-resolves it by import alone. Extra placement data (instance id, region) rides inside the config portion of the value.
