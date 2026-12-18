@@ -42,7 +42,7 @@ from .._attackbox.record import (
 from .._channel.channel import MessageChannel, request_id
 from .._channel.protocol import Budget, ExecRequest
 from .._channel.vsock import HybridEndpoint, VsockTransport
-from .._compiler.plan import GUEST_UID_BASE, guest_uid
+from .._compiler.plan import GUEST_UID_BASE, guest_uid, qcow2_virtual_gb
 from .images import installed_golden
 from .ownership import (
     PROJECT_PREFIX,
@@ -921,6 +921,16 @@ def up(
                     "re-render the bundle",
                     guest=guest.name,
                 )
+        # render clamps to the size the driver read: from its own copy of the
+        # image, or from a range host image list, which can be wrong
+        virtual_gb = qcow2_virtual_gb(image)
+        if virtual_gb is not None and guest.overlay_gb < virtual_gb:
+            raise UpError(
+                "verify-images",
+                f"image {guest.image_file} has a {virtual_gb} GiB disk but the bundle's overlay is {guest.overlay_gb} GiB, "
+                "which would truncate the guest's disk; print the range host's image list again (`inspect-ranges images list --json`)",
+                guest=guest.name,
+            )
         for disk in guest.extra_disks:
             if disk.image_file is None:
                 continue

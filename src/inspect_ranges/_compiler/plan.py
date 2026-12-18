@@ -10,7 +10,7 @@ import json
 import re
 from ipaddress import IPv4Address
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any, Literal, cast
 
 from pydantic import BaseModel, Field
 
@@ -58,6 +58,9 @@ class PlanOptions(BaseModel):
     image_cache: Path | None = None
     """Local image cache for digest resolution; images not found resolve with `digest: None`, loudly visible in the plan."""
 
+    host_images: "dict[str, HostImage] | None" = None
+    """The range host's image list (`HostBackend.host_images`), by cache file name. When set, images and a Windows image's Administrator password resolve from it and `image_cache` is not read: the host boots its own copies, and its `up` hashes them against these digests."""
+
     cpu_model: str = "host-passthrough"
     """Guest CPU model; checkpointed fleets use a named model (see range-build.md)."""
 
@@ -87,6 +90,19 @@ class PlanOptions(BaseModel):
 
     collision_exempt_networks: frozenset[str] = frozenset()
     """Networks the hostname-collision gate leaves out of its shared-segment scoping: set by the build pipeline to the build-only uplink it appended, which every stranded guest shares for the build's duration by construction and which vanishes at runtime (no name resolution rides on it by design). The runtime path never sets it."""
+
+
+class HostImage(BaseModel):
+    """One image in a range host's cache, as `inspect-ranges images list --json` lists it."""
+
+    digest: str = Field(pattern=r"^sha256:[0-9a-f]{64}$")
+    """The image's `sha256:` digest."""
+
+    virtual_gb: int | None = Field(default=None, ge=1)
+    """The image's virtual disk size in whole GiB; `None` for an image that is not qcow2."""
+
+    admin_password: str | None = None
+    """The Administrator password recorded for a Windows image (its golden's, for a realized image); `None` when the cache records none. The driver renders it into the guest's answer file."""
 
 
 class ImageRef(BaseModel):
@@ -918,7 +934,9 @@ def resolve_plan(spec: RangeSpec, options: PlanOptions | None = None) -> Resolve
                 kind=guest.kind,
                 cid=guest.cid,
                 os="windows" if windows else "linux",
-                image=_resolve_image(reference, options.image_cache),
+                image=_resolve_image(
+                    reference, options.image_cache, options.host_images
+                ),
                 cpus=resources.cpus if resources else DEFAULT_GUEST_CPUS,
                 memory_mb=resources.memory_mb if resources else DEFAULT_GUEST_MEMORY_MB,
                 disk_gb=(resources.disk_gb if resources and resources.disk_gb else 10),
@@ -932,7 +950,11 @@ def resolve_plan(spec: RangeSpec, options: PlanOptions | None = None) -> Resolve
                         bus=disk.bus,
                         size_gb=disk.size_gb,
                         image=(
-                            _resolve_image(disk.source, options.image_cache)
+                            _resolve_image(
+                                disk.source,
+                                options.image_cache,
+                                options.host_images,
+                            )
                             if disk.source is not None
                             else None
                         ),
@@ -989,6 +1011,19 @@ def resolve_plan(spec: RangeSpec, options: PlanOptions | None = None) -> Resolve
     )
 
 
+def qcow2_virtual_gb(path: Path) -> int | None:
+    """The qcow2 header's virtual size, in whole GiB rounded up; `None` for raw or unreadable images. An overlay created SMALLER than its backing truncates the guest's disk (Windows refuses to boot with 0xc0000001; measured, windows-ad-v1 slice 1), so boot overlays clamp to this."""
+    try:
+        with path.open("rb") as handle:
+            header = handle.read(32)
+    except OSError:
+        return None
+    if len(header) < 32 or header[:4] != b"QFI\xfb":
+        return None
+    size = int.from_bytes(header[24:32], "big")
+    return max(1, -(-size // (1 << 30)))
+
+
 def image_file_name(reference: str) -> str:
     """The cache file a logical image reference maps to: `/` and `:` become `-`, and `.qcow2` is appended unless the reference already names a known image format. One rule shared by planning and `images derive`."""
     normalized = reference.replace("/", "-").replace(":", "-")
@@ -1007,6 +1042,51 @@ def realized_sidecar_file_name(file: str) -> str:
     return file.removesuffix(".qcow2") + ".realized.json"
 
 
+def recorded_admin_password(cache: Path, file: str) -> str:
+    """The Administrator password a Windows golden's provenance sidecar records for a cache image. A realized image carries no password itself: its `.realized.json` sidecar names the backing golden, and the lookup follows it to that golden's record.
+
+    Args:
+        cache: The image cache directory.
+        file: The image's cache file name.
+
+    Returns:
+        The recorded password.
+
+    Raises:
+        LookupError: The cache records no password for the image; the message says why.
+    """
+    sidecar = cache / image_sidecar_file_name(file)
+    realized = cache / realized_sidecar_file_name(file)
+    try:
+        if sidecar.is_file():
+            loaded: object = json.loads(sidecar.read_text())
+        elif realized.is_file():
+            realized_loaded: object = json.loads(realized.read_text())
+            golden_file = (
+                cast(dict[str, object], realized_loaded).get("golden_file")
+                if isinstance(realized_loaded, dict)
+                else None
+            )
+            if not isinstance(golden_file, str) or not golden_file:
+                raise LookupError(
+                    f"realized sidecar {realized.name} names no backing golden"
+                )
+            loaded = json.loads(
+                (cache / image_sidecar_file_name(golden_file)).read_text()
+            )
+        else:
+            raise LookupError(f"image {file} has no provenance sidecar")
+    except (OSError, ValueError) as error:
+        raise LookupError(
+            f"the provenance records for {file} are unreadable"
+        ) from error
+    if isinstance(loaded, dict):
+        password = cast(dict[str, object], loaded).get("admin_password")
+        if isinstance(password, str) and password:
+            return password
+    raise LookupError(f"golden {file} records no Administrator password")
+
+
 GUEST_UID_BASE = 1_000_000
 """Every guest VMM runs as its own uid, `GUEST_UID_BASE + cid`: CIDs are leased host-unique, so no two VMM processes (QEMU via the DAC seclabel, Cloud Hypervisor via setpriv) share a uid, and none shares root. One carve-out: TPM-carrying guests all run as `libvirt-qemu` (the swtpm socket contract), so the per-VM bound does not hold between them."""
 
@@ -1021,10 +1101,17 @@ def resolve_image_reference(reference: str, cache: Path | None) -> ImageRef:
     return _resolve_image(reference, cache)
 
 
-def _resolve_image(reference: str, cache: Path | None) -> ImageRef:
+def _resolve_image(
+    reference: str,
+    cache: Path | None,
+    host_images: "dict[str, HostImage] | None" = None,
+) -> ImageRef:
     file = image_file_name(reference)
     digest: str | None = None
-    if cache is not None and (cache / file).is_file():
+    if host_images is not None:
+        if file in host_images:
+            digest = host_images[file].digest
+    elif cache is not None and (cache / file).is_file():
         hasher = hashlib.sha256()
         with open(cache / file, "rb") as handle:
             for chunk in iter(lambda: handle.read(1 << 22), b""):
