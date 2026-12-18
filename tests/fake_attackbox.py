@@ -18,7 +18,7 @@ from inspect_ranges._attackbox import (
     FootholdAttachment,
 )
 from inspect_ranges._channel.vsock import HybridEndpoint, VsockStream
-from inspect_ranges._runtime.ownership import ch_vsock_dir
+from inspect_ranges._runtime.ownership import prepare_ch_vsock_dir
 
 from tests.applier_fixture import serve_guest
 from tests.local_endpoint import LocalEndpoint
@@ -108,8 +108,9 @@ class FakeAttackBoxProvider:
             os.fstat(nic.tap_fd)  # the handoff delivered real open fds
         root = self._state_dir / "fake-box" / attachment.project
         root.mkdir(parents=True, exist_ok=True)
-        socket_path = ch_vsock_dir(attachment.project) / "fake-box.sock"
-        socket_path.parent.mkdir(parents=True, exist_ok=True)
+        # as `up` creates it: a per-user root made any other way is refused
+        # by every later `up` on this host unless its mode is 0700
+        socket_path = prepare_ch_vsock_dir(attachment.project) / "fake-box.sock"
         server = _BoxServer(
             attachment.guest_name,
             root,

@@ -502,6 +502,44 @@ def test_vsock_dir_is_private_sticky_and_refuses_a_foreign_root(
         prepare_ch_vsock_dir("ir-other")
 
 
+def test_fake_attack_box_creates_a_vsock_root_that_up_accepts(
+    short_dir: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from ipaddress import IPv4Address
+
+    from inspect_ranges._attackbox import AttachedInterface, FootholdAttachment
+
+    from tests.fake_attackbox import FakeAttackBoxProvider
+
+    monkeypatch.setattr(tempfile, "tempdir", str(short_dir))
+    provider = FakeAttackBoxProvider(tmp_path)
+    attachment = FootholdAttachment(
+        project="ir-fake-box-root",
+        guest_name="box",
+        cid=30_000,
+        cpus=1,
+        memory_mb=1024,
+        interfaces=(
+            AttachedInterface(
+                segment="lab",
+                bridge="br-lab",
+                tap_fd=os.open(os.devnull, os.O_RDWR),
+                mac="52:54:00:00:00:01",
+                ip=IPv4Address("10.9.0.2"),
+                prefixlen=24,
+                gateway=None,
+            ),
+        ),
+    )
+    handle = asyncio.run(provider.boot(attachment))
+    try:
+        root = ch_vsock_dir("ir-fake-box-root").parent
+        assert root.stat().st_mode & 0o777 == 0o700
+        prepare_ch_vsock_dir("ir-a-later-range")
+    finally:
+        asyncio.run(provider.teardown("ir-fake-box-root", handle.reclaim_token))
+
+
 def test_cloud_hypervisor_guests_with_content_plan(cache: Path) -> None:
     """CH capture landed (the pidfile shutoff wait), so a CH guest carries content like any qemu guest; the planning refusal is gone."""
     from inspect_ranges.types import ProvisioningStep, Service
