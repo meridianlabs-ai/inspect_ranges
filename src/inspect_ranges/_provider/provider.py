@@ -231,12 +231,16 @@ class RangeSandboxEnvironment(SandboxEnvironment):
         else:
             spec = _resolve_spec(config)
             await asyncio.to_thread(
-                ensure_pulled, spec, image_cache=runtime.image_cache
+                ensure_pulled,
+                spec,
+                image_cache=runtime.image_cache,
+                host_images=runtime.host_images,
             )
             spec, sections, consumed = apply_build_manifest(
                 spec,
                 image_cache=runtime.image_cache,
                 build_cache=default_build_cache(),
+                host_images=runtime.host_images,
             )
             plan = resolve_plan(
                 spec,
@@ -284,12 +288,16 @@ class RangeSandboxEnvironment(SandboxEnvironment):
         else:
             spec = _resolve_spec(config)
             await asyncio.to_thread(
-                ensure_pulled, spec, image_cache=runtime.image_cache
+                ensure_pulled,
+                spec,
+                image_cache=runtime.image_cache,
+                host_images=runtime.host_images,
             )
             spec, realized_sections, consumed = apply_build_manifest(
                 spec,
                 image_cache=runtime.image_cache,
                 build_cache=default_build_cache(),
+                host_images=runtime.host_images,
             )
             backings = realized_backings(consumed) if consumed else {}
             plan = resolve_plan(
