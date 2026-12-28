@@ -21,7 +21,7 @@ from inspect_ranges._attackbox.attach import AttachInvocation
 from inspect_ranges._channel.protocol import PongReply
 from inspect_ranges._channel.vsock import HybridEndpoint
 from inspect_ranges._compiler import PlanOptions, render_bundle, resolve_plan
-from inspect_ranges._compiler.plan import image_file_name
+from inspect_ranges._compiler.plan import HostImage, image_file_name
 from inspect_ranges._runtime import (
     UpError,
     UpOptions,
@@ -314,6 +314,54 @@ def test_up_records_boot_plan_in_project_state(
     result = up(bundle, options(cache, tmp_path), runner=FakeDocker())
     recorded = tmp_path / "state" / result.project / "boot.json"
     assert recorded.read_bytes() == (bundle / "boot.json").read_bytes()
+
+
+def test_overlay_size_from_a_range_host_image_list(
+    cache: Path, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A bundle rendered from a range host image list clamps the overlay to the size the list gives, and the host refuses an entry whose size or digest does not match its copy."""
+    import json
+
+    from inspect_ranges._runtime.images import list_host_images
+
+    qcow2 = b"QFI\xfb" + (3).to_bytes(4, "big") + b"\x00" * 16
+    qcow2 += (40 << 30).to_bytes(8, "big")
+    (cache / "tiny-golden.qcow2").write_bytes(qcow2)
+    listed = list_host_images(cache)
+    assert listed["tiny-golden.qcow2"].virtual_gb == 40
+    wrong = listed | {
+        "tiny-golden.qcow2": listed["tiny-golden.qcow2"].model_copy(
+            update={"virtual_gb": 10}
+        )
+    }
+
+    def rendered(name: str, host_images: dict[str, HostImage]) -> Path:
+        render_bundle(
+            tiny_spec(),
+            tmp_path / name,
+            PlanOptions(cid_base=3000, host_images=host_images),
+        )
+        return tmp_path / name
+
+    with pytest.raises(
+        UpError, match=r"\[verify-images\] guest 'web'.*40 GiB disk.*images list --json"
+    ):
+        up(rendered("wrong", wrong), options(cache, tmp_path), runner=FakeDocker())
+
+    stale = listed | {
+        "tiny-golden.qcow2": listed["tiny-golden.qcow2"].model_copy(
+            update={"digest": f"sha256:{'0' * 64}"}
+        )
+    }
+    with pytest.raises(UpError, match=r"\[verify-images\] guest 'web'"):
+        up(rendered("stale", stale), options(cache, tmp_path), runner=FakeDocker())
+
+    bundle = rendered("listed", listed)
+    boot = json.loads((bundle / "boot.json").read_text())
+    assert {guest["name"]: guest["overlay_gb"] for guest in boot["guests"]}["web"] == 40
+    ready_probes(monkeypatch)
+    result = up(bundle, options(cache, tmp_path), runner=FakeDocker())
+    assert all(guest.ready for guest in result.guests)
 
 
 def test_run_command_timeout_surfaces_as_rc_124() -> None:

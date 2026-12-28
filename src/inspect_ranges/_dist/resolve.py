@@ -13,7 +13,12 @@ from pydantic import BaseModel, ConfigDict
 
 from .. import __version__
 from .._build.manifest import BuildManifest, load_manifest
-from .._compiler.plan import image_file_name, resolve_image_reference, spec_sha256
+from .._compiler.plan import (
+    HostImage,
+    image_file_name,
+    resolve_image_reference,
+    spec_sha256,
+)
 from ..types import (
     RangeSpec,
     content_guests,
@@ -307,6 +312,7 @@ def ensure_build_available(
     build_cache: Path,
     recipe_cache: Path,
     progress: "ProgressFn | None" = None,
+    host_images: "dict[str, HostImage] | None" = None,
 ) -> PullReport | None:
     """The provider's implicit resolve-verify-fetch (Journey B): `None` when nothing needed pulling (a content-free range, or the warm path: a local build manifest matching this exact spec, which costs one hash and zero network), else the pull report.
 
@@ -319,7 +325,9 @@ def ensure_build_available(
     if (
         manifest is not None
         and manifest.spec_sha256 == spec_sha256(spec)
-        and _artifacts_present(manifest, image_cache)
+        # with a range host image list the driver needs the manifest alone;
+        # the gate checks the list against it
+        and (host_images is not None or _artifacts_present(manifest, image_cache))
     ):
         # warm: one hash plus presence checks, zero network; a pruned artifact
         # falls through to the pull, which heals it (round-4 N2)
@@ -368,12 +376,28 @@ def ensure_images_available(
     *,
     image_cache: Path,
     progress: "ProgressFn | None" = None,
+    host_images: "dict[str, HostImage] | None" = None,
 ) -> list[str]:
     """The catalog tier of the provider's implicit fetch: every image this spec renders with that is absent from the cache pulls through the search path (the clean-machine `inspect eval` path: the attacker's default `attack`, goldens by bare name); returns what was pulled, `[]` on the warm path (zero network).
 
     Raises:
-        DistError: `never-pull` when an image is missing and the host is pinned offline, `image-not-published` when no configured location serves a missing name, plus transport refusals.
+        DistError: `never-pull` when an image is missing and the host is pinned offline, `image-not-published` when no configured location serves a missing name, `image-not-on-host` when a range host image list lacks one, plus transport refusals.
     """
+    if host_images is not None:
+        # a copy pulled into the driver's cache would not reach the range host
+        unlisted = [
+            name
+            for name in catalog_image_references(spec)
+            if image_cache_file(name) not in host_images
+        ]
+        if unlisted:
+            raise DistError(
+                "image-not-on-host",
+                f"image(s) {', '.join(repr(name) for name in unlisted)} are not in "
+                "the range host's image list; put them in the range host's cache "
+                "and print its image list again (`inspect-ranges images list --json`)",
+            )
+        return []
     missing = [
         name
         for name in catalog_image_references(spec)

@@ -31,6 +31,8 @@ from ._host import (
     HostBackendFactory,
     HostCapabilities,
     HostFacts,
+    HostImage,
+    HostImagesLoader,
     HostLease,
     HostProvider,
     IsolationLevel,
@@ -43,6 +45,7 @@ from ._host import (
     SampleSpec,
     lease_ttl_s,
     local_host_facts,
+    read_host_images,
 )
 
 __all__ = [
@@ -61,6 +64,8 @@ __all__ = [
     "HostBackendFactory",
     "HostCapabilities",
     "HostFacts",
+    "HostImage",
+    "HostImagesLoader",
     "HostLease",
     "HostProvider",
     "IsolationLevel",
@@ -79,4 +84,5 @@ __all__ = [
     "Transport",
     "lease_ttl_s",
     "local_host_facts",
+    "read_host_images",
 ]
