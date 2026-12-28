@@ -12,6 +12,9 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any, Literal
 
+from pydantic import TypeAdapter
+
+from .._compiler.plan import HostImage
 from .host import HostProvider
 from .leases import HostLease
 from .seams import ChannelForLease, channel_teardown
@@ -21,6 +24,9 @@ ReclaimFn = Callable[[HostLease, Path], None]
 
 DoctorProbe = Callable[[], str | None]
 """An optional reachability probe for `inspect-ranges doctor`: `None` when healthy, else the failure detail."""
+
+HostImagesLoader = Callable[[], dict[str, HostImage]]
+"""Returns a range host's image list, by cache file name."""
 
 _GRAMMAR = (
     "(expected 'local', 'uds:<socket>', or a backend factory as "
@@ -53,17 +59,41 @@ class HostBackendContext:
     """The shared state dir (`leases.json` and the CID registry live here); hand it to `LeaseStore` to reuse the lease machinery."""
 
 
+def read_host_images(path: Path) -> dict[str, HostImage]:
+    """Load a range host's image list from the JSON that `inspect-ranges images list --json` prints.
+
+    Args:
+        path: The file holding the list.
+
+    Returns:
+        The list, by cache file name, for `HostBackend.host_images`.
+    """
+    return TypeAdapter(dict[str, HostImage]).validate_json(path.read_bytes())
+
+
 @dataclass(frozen=True)
 class HostBackend:
     """One resolved backend bundle: the provider plus the hooks a `HostProvider` alone cannot carry.
 
-    `channel_for_lease` is `None` for a co-resident backend (the runtime keeps its local `up`/`down`/channel seams); a separated backend supplies it and the runtime derives the swapped seams from it (`seams.py`). `reclaim` overrides the reaper's teardown-by-origin connector; left `None`, a separated backend gets the channel-teardown default and a co-resident one the reaper's direct `down`. `doctor_probe` lets `inspect-ranges doctor` check reachability.
+    `channel_for_lease` is `None` for a co-resident backend (the runtime keeps its local `up`/`down`/channel seams); a separated backend supplies it and the runtime derives the swapped seams from it (`seams.py`). `reclaim` overrides the reaper's teardown-by-origin connector; left `None`, a separated backend gets the channel-teardown default and a co-resident one the reaper's direct `down`. `doctor_probe` lets `inspect-ranges doctor` check reachability. `host_images` loads the image list of a range host that has its own image cache.
+
+    Raises:
+        ValueError: `host_images` is set on a co-resident backend.
     """
 
     provider: HostProvider
     channel_for_lease: ChannelForLease | None = None
     reclaim: ReclaimFn | None = None
     doctor_probe: DoctorProbe | None = None
+    host_images: HostImagesLoader | None = None
+    """Loads the list of images in the range host's cache, when that cache is not the driver's (`inspect-ranges images list --json` on the host prints it, and `read_host_images` loads it). The driver calls it once, before planning, then resolves every image from the list. The reaper and `doctor` do not call it. `None` means the host boots from the driver's image cache."""
+
+    def __post_init__(self) -> None:
+        if self.host_images is not None and self.channel_for_lease is None:
+            raise ValueError(
+                "host_images needs a separated backend (channel_for_lease): "
+                "a co-resident backend boots from the driver's own image cache"
+            )
 
     @property
     def separated(self) -> bool:

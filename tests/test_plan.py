@@ -13,7 +13,7 @@ from inspect_ranges._compiler import (
     render_bundle,
     resolve_plan,
 )
-from inspect_ranges._compiler.plan import spec_sha256
+from inspect_ranges._compiler.plan import HostImage, spec_sha256
 from inspect_ranges._runtime.rangeimage import range_image_context
 from inspect_ranges.types import (
     Attacker,
@@ -75,6 +75,31 @@ def test_egress_uplink_derived_from_modes(cache: Path) -> None:
     assert not resolve_plan(
         two_segment_spec(), options(cache)
     ).requirements.egress_uplink
+
+
+def test_host_images_replace_the_cache_for_digests(tmp_path: Path) -> None:
+    """With a range host image list, an image's digest is the list's whether or not the driver's cache holds a copy, and an image that is not in the list does not have one."""
+    images = tmp_path / "images"
+    images.mkdir()
+    (images / "remote-image.qcow2").write_bytes(b"the driver's copy")
+    listed = f"sha256:{'ab' * 32}"
+    spec = two_segment_spec()
+    spec.hosts[0].image = "remote-image"
+
+    def digest(host_images: dict[str, HostImage]) -> str | None:
+        plan = resolve_plan(
+            spec, PlanOptions(image_cache=images, host_images=host_images)
+        )
+        return plan.guests[0].image.digest
+
+    assert digest({"remote-image.qcow2": HostImage(digest=listed)}) == listed
+    assert digest({}) is None
+    with pytest.raises(
+        IssueError, match="not in the range host's image list"
+    ) as refusal:
+        render_bundle(spec, tmp_path / "bundle", PlanOptions(host_images={}))
+    assert refusal.value.issues[0].code == "image-not-in-cache"
+    assert "images list --json" in (refusal.value.issues[0].hint or "")
 
 
 def test_image_cache_miss_is_loud(cache: Path, tmp_path: Path) -> None:
@@ -1091,6 +1116,56 @@ attacker:
         f".//{namespace}AdministratorPassword/{namespace}Value",
     )
     assert value is not None and value.text == recorded  # round-trips exactly
+
+
+def test_windows_seed_takes_the_password_from_the_range_host_image_list(
+    tmp_path: Path,
+) -> None:
+    """With a range host image list the driver renders the listed Administrator password without an image cache, and the default for an image the list records no password for."""
+    from inspect_ranges._compiler.render import DEFAULT_WINDOWS_ADMIN_PASSWORD
+    from inspect_ranges.schema import load_range
+
+    spec_path = tmp_path / "winlist.yaml"
+    spec_path.write_text("""
+range:
+  name: winlist
+  schema_version: "0.3"
+  description: listed password renders
+networks:
+  - name: corp
+    cidr: 10.20.0.0/24
+    mode: isolated
+hosts:
+  - name: dc
+    os: { type: windows, version: server-2022 }
+    image: windows-2022
+    interfaces: [{ network: corp, ip: 10.20.0.10 }]
+attacker:
+  image: ubuntu-noble
+  interfaces: [{ network: corp }]
+  entry: external
+""")
+    digest = f"sha256:{'ab' * 32}"
+
+    def rendered(name: str, password: str | None) -> str | None:
+        host_images = {
+            "windows-2022.qcow2": HostImage(
+                digest=digest, virtual_gb=40, admin_password=password
+            ),
+            "ubuntu-noble.qcow2": HostImage(digest=digest, virtual_gb=10),
+        }
+        out = tmp_path / name
+        render_bundle(load_range(spec_path), out, PlanOptions(host_images=host_images))
+        seed = out / "guests" / "dc" / "seed" / "unattend.xml"
+        namespace = "{urn:schemas-microsoft-com:unattend}"
+        value = ElementTree.fromstring(seed.read_text()).find(
+            f".//{namespace}AdministratorPassword/{namespace}Value",
+        )
+        assert value is not None
+        return value.text
+
+    assert rendered("listed", "Fr0m-the-l1st") == "Fr0m-the-l1st"
+    assert rendered("unlisted", None) == DEFAULT_WINDOWS_ADMIN_PASSWORD
 
 
 def test_windows_multi_gatewayed_host_elects_one_default_route(

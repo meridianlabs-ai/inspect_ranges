@@ -29,15 +29,16 @@ from .draws import DRAWS_GUEST_PATH
 from .egress import render_egress_nftables
 from .nftables import render_router_nftables
 from .plan import (
+    HostImage,
     PlannedGuest,
     PlannedNetwork,
     PlanOptions,
     ResolvedPlan,
     guest_allocation,
     guest_uid,
-    image_sidecar_file_name,
     plan_json,
-    realized_sidecar_file_name,
+    qcow2_virtual_gb,
+    recorded_admin_password,
     resolve_plan,
 )
 from .probe import (
@@ -323,7 +324,12 @@ def render_bundle(
         FileExistsError: `out` exists and is not empty.
     """
     plan = resolve_plan(spec, options)
-    _require_cached_images(spec, plan, external_attack_box=external_attack_box)
+    _require_cached_images(
+        spec,
+        plan,
+        external_attack_box=external_attack_box,
+        host_listed=options is not None and options.host_images is not None,
+    )
     out.mkdir(parents=True, exist_ok=True)
     if any(out.iterdir()):
         raise FileExistsError(f"bundle directory {out} is not empty")
@@ -571,6 +577,7 @@ def render_bundle(
                         networks,
                         backings,
                         options.image_cache if options is not None else None,
+                        options.host_images if options is not None else None,
                     )
                     for guest in plan.guests
                 ],
@@ -601,27 +608,21 @@ def render_bundle(
     return plan
 
 
-def _overlay_gb(guest: PlannedGuest, image_cache: Path | None) -> int:
-    """The guest overlay's virtual size: the declared `disk_gb`, clamped up to the backing image's own virtual size (a smaller overlay truncates the disk under the guest)."""
-    if image_cache is None:
-        return guest.disk_gb
-    backing = _qcow2_virtual_gb(image_cache / guest.image.file)
+def _overlay_gb(
+    guest: PlannedGuest,
+    image_cache: Path | None,
+    host_images: dict[str, HostImage] | None,
+) -> int:
+    """The guest overlay's virtual size: the declared `disk_gb`, clamped up to the backing image's own virtual size (a smaller overlay truncates the disk under the guest). The size comes from the range host's image list when there is one, else from the image in the cache."""
+    backing: int | None = None
+    if host_images is not None:
+        if guest.image.file in host_images:
+            backing = host_images[guest.image.file].virtual_gb
+    elif image_cache is not None:
+        backing = qcow2_virtual_gb(image_cache / guest.image.file)
     if backing is None:
         return guest.disk_gb
     return max(guest.disk_gb, backing)
-
-
-def _qcow2_virtual_gb(path: Path) -> int | None:
-    """The qcow2 header's virtual size, in whole GiB rounded up; `None` for raw or unreadable images. An overlay created SMALLER than its backing truncates the guest's disk (Windows refuses to boot with 0xc0000001; measured, windows-ad-v1 slice 1), so boot overlays clamp to this."""
-    try:
-        with path.open("rb") as handle:
-            header = handle.read(32)
-    except OSError:
-        return None
-    if len(header) < 32 or header[:4] != b"QFI\xfb":
-        return None
-    size = int.from_bytes(header[24:32], "big")
-    return max(1, -(-size // (1 << 30)))
 
 
 def _extra_disk_targets(guest: PlannedGuest) -> list[str]:
@@ -644,6 +645,7 @@ def _boot_guest(
     networks: dict[str, PlannedNetwork],
     backings: dict[str, tuple[str, str]],
     image_cache: Path | None,
+    host_images: dict[str, HostImage] | None,
 ) -> dict[str, Any]:
     """One guest's `boot.json` entry; a Cloud Hypervisor guest also carries what its command line needs (it has no domain XML), and a realized guest carries its backing golden (verified by `up`: the overlay digest cannot see its backing).
 
@@ -657,7 +659,7 @@ def _boot_guest(
         "image_digest": guest.image.digest,
         "backing_file": backings.get(guest.name, (None, None))[0],
         "backing_digest": backings.get(guest.name, (None, None))[1],
-        "overlay_gb": _overlay_gb(guest, image_cache),
+        "overlay_gb": _overlay_gb(guest, image_cache, host_images),
         "readiness": guest.readiness,
         "injector": guest.injector,
         "vmm": guest.vmm,
@@ -707,8 +709,22 @@ def _boot_guest(
 
 
 def _require_cached_images(
-    spec: RangeSpec, plan: ResolvedPlan, *, external_attack_box: bool = False
+    spec: RangeSpec,
+    plan: ResolvedPlan,
+    *,
+    external_attack_box: bool = False,
+    host_listed: bool = False,
 ) -> None:
+    hint = (
+        "put the image in the range host's cache and print its image list again (`inspect-ranges images list --json`)"
+        if host_listed
+        else "pull or build the image into the cache (pass --image-cache / PlanOptions.image_cache)"
+    )
+    missing = (
+        "is not in the range host's image list"
+        if host_listed
+        else "is not in the image cache, so the bundle cannot be self-sufficient"
+    )
     paths: dict[str, tuple[Any, ...]] = {
         host.name: ("hosts", index, "image") for index, host in enumerate(spec.hosts)
     }
@@ -727,8 +743,8 @@ def _require_cached_images(
         Issue(
             code="image-not-in-cache",
             path=paths[guest.name],
-            message=f"image {guest.image.reference!r} for guest {guest.name!r} is not in the image cache, so the bundle cannot be self-sufficient",
-            hint="pull or build the image into the cache (pass --image-cache / PlanOptions.image_cache)",
+            message=f"image {guest.image.reference!r} for guest {guest.name!r} {missing}",
+            hint=hint,
         )
         for guest in guests
         if guest.image.digest is None
@@ -737,8 +753,8 @@ def _require_cached_images(
         Issue(
             code="image-not-in-cache",
             path=(*paths[guest.name][:-1], "hardware", "disks"),
-            message=f"extra-disk source {disk.image.reference!r} for guest {guest.name!r} is not in the image cache, so the bundle cannot be self-sufficient",
-            hint="pull or build the image into the cache (pass --image-cache / PlanOptions.image_cache)",
+            message=f"extra-disk source {disk.image.reference!r} for guest {guest.name!r} {missing}",
+            hint=hint,
         )
         for guest in guests
         for disk in guest.extra_disks
@@ -1097,60 +1113,32 @@ def _windows_unattend(
 
 
 def _windows_admin_password(options: "PlanOptions | None", guest: PlannedGuest) -> str:
-    """The golden's recorded Administrator password (its provenance sidecar, local-only scenario content), else `DEFAULT_WINDOWS_ADMIN_PASSWORD`. A realized image (a captured Windows build, windows-ad-v1 slice 2) carries no password itself: its `.realized.json` sidecar names the backing golden, and the chase lands on that golden's record — the password lives in exactly one place. Every fallback logs: a seed carrying the wrong password RESETS the clone's Administrator at OOBE, so silence here would diverge a range from its golden invisibly."""
+    """The golden's recorded Administrator password (its provenance sidecar, local-only scenario content), else `DEFAULT_WINDOWS_ADMIN_PASSWORD`. A realized image (a captured Windows build, windows-ad-v1 slice 2) carries no password itself: its `.realized.json` sidecar names the backing golden, and the chase lands on that golden's record — the password lives in exactly one place. Every fallback logs: a seed carrying the wrong password RESETS the clone's Administrator at OOBE, so silence here would diverge a range from its golden invisibly. With a range host image list (`PlanOptions.host_images`) the password is the listed one, and the image cache is not read."""
+    if options is not None and options.host_images is not None:
+        listed = options.host_images.get(guest.image.file)
+        if listed is not None and listed.admin_password:
+            return listed.admin_password
+        logger.warning(
+            "windows guest %r: the range host image list records no Administrator password for %s; the seed carries the default",
+            guest.name,
+            guest.image.file,
+        )
+        return DEFAULT_WINDOWS_ADMIN_PASSWORD
     if options is None or options.image_cache is None:
         logger.warning(
             "windows guest %r renders without an image cache; the seed carries the default Administrator password",
             guest.name,
         )
         return DEFAULT_WINDOWS_ADMIN_PASSWORD
-    cache = options.image_cache
-    sidecar = cache / image_sidecar_file_name(guest.image.file)
-    realized = cache / realized_sidecar_file_name(guest.image.file)
     try:
-        if sidecar.is_file():
-            loaded: object = json.loads(sidecar.read_text())
-        elif realized.is_file():
-            realized_loaded: object = json.loads(realized.read_text())
-            golden_file = (
-                cast(dict[str, object], realized_loaded).get("golden_file")
-                if isinstance(realized_loaded, dict)
-                else None
-            )
-            if not isinstance(golden_file, str) or not golden_file:
-                logger.warning(
-                    "windows guest %r: realized sidecar %s names no backing golden; the seed carries the default Administrator password",
-                    guest.name,
-                    realized.name,
-                )
-                return DEFAULT_WINDOWS_ADMIN_PASSWORD
-            loaded = json.loads(
-                (cache / image_sidecar_file_name(golden_file)).read_text()
-            )
-        else:
-            logger.warning(
-                "windows guest %r: image %s has no provenance sidecar; the seed carries the default Administrator password",
-                guest.name,
-                guest.image.file,
-            )
-            return DEFAULT_WINDOWS_ADMIN_PASSWORD
-    except (OSError, ValueError):
+        return recorded_admin_password(options.image_cache, guest.image.file)
+    except LookupError as error:
         logger.warning(
-            "windows guest %r: the provenance records for %s are unreadable; the seed carries the default Administrator password",
+            "windows guest %r: %s; the seed carries the default Administrator password",
             guest.name,
-            guest.image.file,
+            error,
         )
         return DEFAULT_WINDOWS_ADMIN_PASSWORD
-    if isinstance(loaded, dict):
-        password = cast(dict[str, object], loaded).get("admin_password")
-        if isinstance(password, str) and password:
-            return password
-    logger.warning(
-        "windows guest %r: golden %s records no Administrator password; the seed carries the default",
-        guest.name,
-        guest.image.file,
-    )
-    return DEFAULT_WINDOWS_ADMIN_PASSWORD
 
 
 def _user_data(
