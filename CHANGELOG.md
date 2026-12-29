@@ -1,5 +1,7 @@
 ## Unreleased
 
+- A `terminal` session opens at 160x40 when a tmux client is attached to the guest's tmux server. tmux sizes a new window from the most recently used client, so the pane took that client's size, and the scrub that removes the blocking send's completion signal looks for the wrap at column 160: a command line that wrapped at the narrower width could show the agent the signal.
+
 - A user-enforced `write_file` re-checks the daemon session when a re-delivered write fails. `write_file(..., user=...)` runs on the exec plane, and a daemon restart between the first delivery and its fresh-id retry could double-run the write. When the retry then failed with an errno (`EMFILE` at spawn, say) or with a command-layer timeout, the call raised a plain `GuestError` or `TimeoutError` and left the session pin stale. It now raises `SessionChangedError`, as `exec` and the file-plane `write_file` already do for the same sequences.
 
 ## 0.2.30 (28 November 2026)
