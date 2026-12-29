@@ -1,5 +1,7 @@
 ## Unreleased
 
+- A `terminal` session opens at 160x40 when a tmux client is attached to the guest's tmux server. tmux sizes a new window from the most recently used client, so the pane took that client's size, and the scrub that removes the blocking send's completion signal looks for the wrap at column 160: a command line that wrapped at the narrower width could show the agent the signal.
+
 - `inspect-ranges doctor` reports the per-writer evidence cap for the sink it resolves. The Evidence knobs row read the cap without a location, so with an `s3://` sink override or log dir and `INSPECT_RANGES_EVIDENCE_MAX_MB` unset it showed the 8192 MB filesystem default while the runtime applies the 131072 MB object-store default. The row now reads the cap for the same location the runtime roots evidence under. Its ok/fail verdict is unchanged.
 
 ## 0.2.30 (28 November 2026)
