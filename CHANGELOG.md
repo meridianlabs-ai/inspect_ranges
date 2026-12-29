@@ -1,5 +1,7 @@
 ## Unreleased
 
+- A `terminal` session opens at 160x40 when a tmux client is attached to the guest's tmux server. tmux sizes a new window from the most recently used client, so the pane took that client's size, and the scrub that removes the blocking send's completion signal looks for the wrap at column 160: a command line that wrapped at the narrower width could show the agent the signal.
+
 - `inspect-ranges shell --cast` keeps multibyte characters whole. The recorder decoded each sink read on its own, and a read can end inside a UTF-8 character (box-drawing borders, accented text), so the recording replaced that character with U+FFFD replacement characters. The recorder now decodes the output as one stream. The live terminal was never affected; only the recording was.
 
 ## 0.2.30 (28 November 2026)

@@ -96,7 +96,7 @@ def target(session: str) -> str:
 def start_session_command(session: str) -> list[str]:
     """Argv creating the session: fixed pane size, deep history, pipe-pane into the sink.
 
-    The sink truncates at open so a reopened session name never replays a previous life's output into its capture. `history-limit` applies only to windows created after it is set, so the global option is raised before `new-session` and restored after (the per-session set covers windows the agent creates later inside the session).
+    A new window otherwise takes the size of the most recently used client attached to the tmux server, whatever `new-session -x/-y` asked for, so the window is switched to manual sizing and resized: the echo scrub (`scrub_harness_echo`) and the cast header both assume `PANE_WIDTH`. The sink truncates at open so a reopened session name never replays a previous life's output into its capture. `history-limit` applies only to windows created after it is set, so the global option is raised before `new-session` and restored after (the per-session set covers windows the agent creates later inside the session).
     """
     sink = sink_path(session)
     return [
@@ -109,6 +109,11 @@ def start_session_command(session: str) -> list[str]:
             f"new-session -x {PANE_WIDTH} -y {PANE_HEIGHT} -d -s {session} \\; "
             f"set-option -t {target(session)} history-limit {HISTORY_LIMIT} \\; "
             f"pipe-pane -t {target(session)} 'cat >> {sink}' && "
+            # tmux before 2.9 has neither `window-size` nor `resize-window`, and
+            # there a detached session keeps the size `new-session` gave it
+            f"{{ tmux set-option -w -t {target(session)} window-size manual \\; "
+            f"resize-window -t {target(session)} -x {PANE_WIDTH} -y {PANE_HEIGHT} "
+            f"2>/dev/null || :; }} && "
             f'if [ -n "$prev" ]; then tmux set-option -g history-limit "$prev"; '
             f"else tmux set-option -gu history-limit; fi"
         ),
