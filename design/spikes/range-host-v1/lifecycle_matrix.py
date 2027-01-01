@@ -68,6 +68,7 @@ def run_reaper(state_dir: Path) -> "subprocess.CompletedProcess[str]":
 
 async def concurrent_samples(env_type: object, state_dir: Path) -> None:
     from inspect_ranges._host import LeaseStore
+    from inspect_ranges._provider.provider import RangeSandboxEnvironment
 
     durations: dict[str, float] = {}
 
@@ -97,10 +98,13 @@ async def concurrent_samples(env_type: object, state_dir: Path) -> None:
             (handle.cid_base, handle.cid_base + handle.totals.guests) for handle in handles
         )
         check("CID blocks are disjoint", spans[0][1] <= spans[1][0], str(spans))
-        await first["web"].write_file("who.txt", "sample-one")
-        await second["web"].write_file("who.txt", "sample-two")
-        one = await first["web"].read_file("who.txt")
-        two = await second["web"].read_file("who.txt")
+        # the provider registers only the foothold, so the battery builds
+        # each sample's target environment on that sample's handle
+        first_web, second_web = (RangeSandboxEnvironment("web", handle) for handle in handles)
+        await first_web.write_file("who.txt", "sample-one")
+        await second_web.write_file("who.txt", "sample-two")
+        one = await first_web.read_file("who.txt")
+        two = await second_web.read_file("who.txt")
         check(
             "same-name guests reach their own guests through one applier",
             one == "sample-one" and two == "sample-two",
@@ -112,7 +116,7 @@ async def concurrent_samples(env_type: object, state_dir: Path) -> None:
             "spans": spans,
         }
         await env_type.sample_cleanup(TASK, str(SPEC), first, False)
-        still = await second["web"].exec(["echo", "alive"])
+        still = await second_web.exec(["echo", "alive"])
         check("the surviving sample serves ops after the other's teardown", still.success and still.stdout == "alive\n")
     finally:
         await env_type.sample_cleanup(TASK, str(SPEC), second, False)
